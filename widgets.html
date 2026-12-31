@@ -3,6 +3,9 @@
 *{box-sizing:border-box;margin:0}
 html,body{height:100%;background:transparent;overflow:hidden;-webkit-user-select:none;cursor:default}
 .set{display:block;width:100%;height:100%}
+#clock{position:relative;height:100%}
+#clock svg{position:absolute;inset:0;width:100%;height:100%;will-change:transform}
+.t{font-family:Label,"Arial Narrow",Impact,sans-serif;font-size:236px;font-synthesis:none}
 @font-face{font-family:Label;src:local("HelveticaNeue-CondensedBlack")}
 .lab{font-synthesis:none;font-family:Label,"Helvetica Neue Condensed Black","Arial Narrow",Impact,sans-serif;font-weight:900;font-size:27px;fill:#2a2440;letter-spacing:-.2px}
 .hit{cursor:pointer;outline:none}.hit:focus-visible .ring{stroke:#f4f0e3;stroke-width:3}
@@ -21,16 +24,18 @@ html,body{height:100%;background:transparent;overflow:hidden;-webkit-user-select
 <radialGradient id="sheen" cx=".3" cy=".25" r=".8"><stop offset="0" stop-color="#fff" stop-opacity=".5"/><stop offset=".6" stop-color="#fff" stop-opacity=".31"/><stop offset="1" stop-color="#fff" stop-opacity=".1"/></radialGradient>
 <clipPath id="ballc"><circle r="96"/></clipPath>
 <pattern id="canvas" width="4" height="4" patternUnits="userSpaceOnUse"><rect width="4" height="4" fill="#dccb9c"/><path d="M0 1H4M1 0V4" stroke="#bfa974" stroke-width=".8"/></pattern>
-<clipPath id="sm"><rect width="180" height="180" rx="40"/></clipPath><clipPath id="md"><rect width="380" height="180" rx="40"/></clipPath>
+<clipPath id="sm"><rect width="180" height="180" rx="40"/></clipPath><clipPath id="md"><rect width="380" height="180" rx="40"/></clipPath><clipPath id="wd"><rect width="430" height="180" rx="40"/></clipPath>
 <filter id="lift" x="-15%" y="-15%" width="130%" height="140%"><feDropShadow dx="0" dy="6" stdDeviation="7" flood-color="#2a2440" flood-opacity=".32"/></filter>
-</defs></svg>
-<main style="height:100%"><svg class="set" viewBox="40 48 440 650"></svg></main>
+<linearGradient id="wear" gradientUnits="userSpaceOnUse" x1="50" y1="60" x2="300" y2="300"><stop offset="0" stop-color="#fff" stop-opacity=".45"/><stop offset=".55" stop-color="#fff" stop-opacity=".34"/><stop offset="1" stop-color="#fff" stop-opacity=".22"/></linearGradient></defs></svg>
+<!-- The app opens this page twice: once for the tiles and once for the clock, which lets clicks through. -->
+<svg class="set" viewBox="-21 -16 671 421"></svg>
+<div id="clock"><svg id="back" viewBox="0 40 680 320"></svg><svg id="face" viewBox="0 40 680 320"></svg><svg id="front" viewBox="0 40 680 320"></svg></div>
 <script>
 // state is sent by the app through update()
-let applied=0,contributions=0,study=false,hours=0,timeText="",fresh=-1;
+let applied=0,contributions=0,study=false,hours=0,timeText="",minText="",label="left",night=false,fresh=-1;
 const star=(R,r)=>[...Array(10)].map((_,i)=>{const a=-Math.PI/2+i*Math.PI/5,q=i%2?r:R;return(i?'L':'M')+(Math.cos(a)*q).toFixed(1)+' '+(Math.sin(a)*q).toFixed(1)}).join('')+'Z';
 const tilt=[-8,6,-4,9,-6];
-const tile=(x,y,med,bg,body)=>{const w=med?380:180;return `<g transform="translate(${x} ${y})"><rect width="${w}" height="180" rx="40" fill="${bg}" filter="url(#lift)"/><g clip-path="url(#${med?'md':'sm'})">${body}</g></g>`};
+const tile=(x,y,med,bg,body)=>{const w=[180,380,430][med];return `<g transform="translate(${x} ${y})"><rect width="${w}" height="180" rx="40" fill="${bg}" filter="url(#lift)"/><g clip-path="url(#${['sm','md','wd'][med]})">${body}</g></g>`};
 const ring=w=>`<rect class="ring" x="5" y="5" width="${w-10}" height="170" rx="35" fill="transparent"/>`;
 // denim patch: five stars, tan for 1-5, orange for 6-10, red for 11-15. The number never stops.
 function stars(){let o='<rect width="380" height="180" fill="url(#denim)" filter="url(#worn)"/><rect x="11" y="11" width="358" height="158" rx="30" fill="none" stroke="#f4f0e3" stroke-width="2.6" stroke-dasharray="9 6"/>'+
@@ -41,31 +46,53 @@ function stars(){let o='<rect width="380" height="180" fill="url(#denim)" filter
  :`<path d="${star(28,13)}" fill="none" stroke="#f4f0e3" stroke-width="2.4" stroke-dasharray="6 5" stroke-linejoin="round" stroke-linecap="round"/>`)+'</g>'}
  o+=`<text class="lab cr" x="28" y="152"><tspan style="font-size:44px;letter-spacing:-1px">${applied}</tspan><tspan dx="8">applied</tspan></text></g>`+
  (applied?`<g class="hit" data-less role="button" tabindex="0" aria-label="Remove one application" transform="translate(332 138)"><circle class="ring" r="17" fill="#2a4a6e"/><path d="M-6 0H6" stroke="#f4f0e3" stroke-width="3" stroke-linecap="round"/></g>`:'');
- return tile(70,78,1,'#3d6896',o)}
+ return tile(0,0,1,'#3d6896',o)}
 // close crop of a pool ball
-function ball(){const goal=contributions>=10,z=!contributions;return tile(70,278,0,goal?'#f0a12c':'#24212e',
+function ball(){const goal=contributions>=10,z=!contributions;return tile(400,0,0,goal?'#f0a12c':'#24212e',
  (goal?'<path d="M-10 -10H200V22L-10 52ZM-10 190V142L200 112V190Z" fill="#ece4d3"/>':'<rect width="180" height="180" fill="url(#sheen)" filter="url(#stip)" opacity=".34"/>')+
  (z?'<circle cx="90" cy="72" r="50" fill="none" stroke="#f4f0e3" stroke-width="2.8" stroke-dasharray="8 7" stroke-linecap="round"/>':'<circle cx="90" cy="72" r="51" fill="#f4f0e3"/>')+
  `<g transform="translate(90 72) rotate(-9)"><text class="lab big ${z?'cr':''}" text-anchor="middle" y="22" style="${contributions>99?'font-size:46px':''}">${contributions}</text></g><text class="lab ${goal?'':'cr'}" x="24" y="156" style="font-size:22px">${contributions===1?'contribution':'contributions'}</text>`)}
 // two-colour space print
 function planet(){const B='M-72 0A72 17 0 0 1 72 0',F='M-72 0A72 17 0 0 0 72 0',dots=[[24,30],[152,26],[30,104],[158,112],[128,140],[60,20],[164,66],[16,68]].map(([x,y],i)=>`<circle cx="${x}" cy="${y}" r="${i%3?1.6:2.6}" fill="#e6dccb"/>`).join('');
- return tile(270,278,0,'#43386b',`<g class="hit" data-study role="button" tabindex="0" aria-pressed="${study}" aria-label="Study, ${study?'done':'to do'}">${ring(180)}${dots}<g transform="translate(90 72) rotate(20)">`+
+ return tile(0,200,0,'#43386b',`<g class="hit" data-study role="button" tabindex="0" aria-pressed="${study}" aria-label="Study, ${study?'done':'to do'}">${ring(180)}${dots}<g transform="translate(90 72) rotate(20)">`+
  (study?`<g class="${fresh===9?'sew':''}"><path d="${B}" fill="none" stroke="#e6dccb" stroke-width="8" stroke-linecap="round"/><circle r="41" fill="#2b2348"/><circle r="41" fill="url(#lit)" filter="url(#stip)"/><path d="${F}" fill="none" stroke="#43386b" stroke-width="14"/><path d="${F}" fill="none" stroke="#e6dccb" stroke-width="8" stroke-linecap="round"/></g>`
  :'<g fill="none" stroke="#e6dccb" stroke-width="2.6" stroke-dasharray="7 6" stroke-linecap="round"><path d="M-39 9A40 40 0 1 1 39 9M-33 23A40 40 0 0 0 33 23"/><path d="M-39 -7C-66 -3 -76 3 -71 8C-58 22 58 22 71 8C76 3 66 -3 39 -7"/></g>')+
  `</g><text class="lab cr" x="24" y="156">${study?'studied':'study'}</text></g>`)}
 // building front: one lit window per hour left
-function tower(){let w='';for(let i=0;i<15;i++){const r=i/5|0,c=i%5,on=i>=15-hours,x=28+c*42,y=25+r*46;
- w+=`<rect x="${x}" y="${y}" width="27" height="34" fill="${on?'#f8a524':'#38324a'}"/><path d="M${x} ${y}h27v34h-27zM${x+13.5} ${y}v34M${x} ${y+15}h27M${x-4} ${y+38}h35" fill="none"/>`}
- for(const[x,y]of[[252,30],[318,44],[344,24],[262,152],[322,160],[350,136],[290,20]])w+=`<path d="M${x} ${y}h15M${x+5} ${y+7}h15" fill="none" stroke-width="1.6" opacity=".55"/>`;
- return tile(70,478,1,'#ead7ab',`<g filter="url(#ink)" stroke="#221d30" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">${w}</g><text class="lab big" x="254" y="112">${timeText}</text><text class="lab" x="256" y="140">left</text>`)}
+// after midnight the building goes dark
+function bedtime(){let w='';for(let i=0;i<16;i++){const x=28+i%8*30,y=25+(i/8|0)*70;w+=`<rect x="${x}" y="${y}" width="20" height="50" fill="#1b1d33"/><path d="M${x} ${y}h20v50h-20zM${x+10} ${y}v50M${x} ${y+21}h20M${x-3} ${y+55}h26" fill="none"/>`}
+ const stars=[[292,32],[330,24],[352,58],[408,100],[396,150],[300,162]].map(([x,y],i)=>`<circle cx="${x}" cy="${y}" r="${i%2?1.6:2.4}" fill="#e6dccb"/>`).join('');
+ return tile(200,200,2,'#343b63',`${stars}<g filter="url(#ink)" stroke="#7f86ad" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">${w}</g><circle cx="386" cy="48" r="23" fill="#b9ad97"/><circle cx="386" cy="48" r="23" fill="url(#lit)" filter="url(#stip)"/><text class="lab cr" x="286" y="100">go to</text><text class="lab big cr" x="284" y="148">bed</text>`)}
+function tower(){let w='';for(let i=0;i<16;i++){const r=i/8|0,c=i%8,on=i>=16-hours,x=28+c*30,y=25+r*70;
+ w+=`<rect x="${x}" y="${y}" width="20" height="50" fill="${on?'#f8a524':'#38324a'}"/><path d="M${x} ${y}h20v50h-20zM${x+10} ${y}v50M${x} ${y+21}h20M${x-3} ${y+55}h26" fill="none"/>`}
+ for(const[x,y]of[[286,28],[352,38],[388,22],[290,160],[356,164],[396,146],[322,18]])w+=`<path d="M${x} ${y}h15M${x+5} ${y+7}h15" fill="none" stroke-width="1.6" opacity=".55"/>`;
+ if(night)return bedtime();return tile(200,200,2,'#ead7ab',`<g filter="url(#ink)" stroke="#221d30" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">${w}</g><text class="lab big" x="284" y="108">${timeText}</text><text class="lab" x="286" y="138">${minText}${label}</text>`)}
 function draw(){setTimeout(()=>document.querySelectorAll('.sew').forEach(e=>e.classList.remove('sew')),400);document.querySelectorAll('.set').forEach(s=>s.innerHTML=stars()+tower()+ball()+planet());fresh=-1}
 function act(t){const g=t.closest?.('.hit');if(!g)return;
  window.webkit.messageHandlers.act.postMessage('more'in g.dataset?'more':'less'in g.dataset?'less':'study')}
 let last='';
 function update(n){const j=JSON.stringify(n);if(j===last)return;
  if(last&&n.applied===applied+1&&applied<15)fresh=applied%5;else if(last&&n.study&&!study)fresh=9;
- last=j;({applied,contributions,study,hours,timeText}=n);
+ last=j;({applied,contributions,study,hours,timeText,minText,label,night}=n);
  const f=document.activeElement,k=f?.dataset&&['more','less','study'].find(x=>x in f.dataset),key=f?.matches?.(':focus-visible');
  draw();if(k&&key)(document.querySelector(`[data-${k}]`)||document.querySelector('[data-more]')).focus()}
 document.addEventListener('click',e=>act(e.target));document.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.closest?.('.hit')){e.preventDefault();act(e.target)}});
+
+// Clock: the time printed on the wallpaper, with a ring around it. The moon is the second hand.
+const $=id=>document.getElementById(id);
+let shown='',ringW=0;
+function drawTime(now){const h=now.getHours()%12||12,m=String(now.getMinutes()).padStart(2,'0'),date=now.toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric'}),key=h+m+date;
+ if(key===shown)return;shown=key;const f=$('face');f.innerHTML='<text class="t"></text>';const probe=f.firstChild;let x=48,o='';
+ for(const c of h+':'+m){if(c===':'){x+=8;o+=`<circle cx="${x+17}" cy="164" r="17"/><circle cx="${x+17}" cy="240" r="17"/>`;x+=46;continue}
+  probe.textContent=c;o+=`<text class="t" x="${x}" y="276">${c}</text>`;x+=probe.getComputedTextLength()+2}
+ const w=x-50,rx=ringW=w/2+30,g=`<g transform="translate(${48+w/2} 194) rotate(7)" fill="none">`,arc=s=>`M${-rx} 0A${rx} 34 0 0 ${s} ${rx} 0`,moon='<g class="moon"><circle r="17" fill="#e3e4de"/><circle r="12" fill="#24212e"/></g>';
+ f.innerHTML=`<g fill="#2f2750">${o}</g><g fill="url(#wear)" filter="url(#stip)">${o}</g><text class="lab" x="50" y="336" style="font-size:36px">${date}</text>`;
+ $('back').innerHTML=g+`<path d="${arc(1)}" stroke="#f0a12c" stroke-width="11" stroke-linecap="round"/>${moon}</g>`;
+ $('front').innerHTML=g+`<path d="${arc(0)}" stroke="#e3e4de" stroke-width="24"/><path d="${arc(0)}" stroke="#f0a12c" stroke-width="11" stroke-linecap="round"/>${moon}</g>`}
+function tick(at){const now=at?new Date(at):new Date();drawTime(now);
+ const a=now.getSeconds()/60*2*Math.PI-Math.PI/2,y=Math.sin(a)*34,t=`translate(${Math.cos(a)*ringW} ${y})`;
+ for(const[id,on]of[['back',y<0],['front',y>=0]]){const m=$(id).querySelector('.moon');m.setAttribute('transform',t);m.style.display=on?'':'none'}}
+if(window.part==='clock'){document.querySelector('.set').remove();
+ document.fonts.load('200px Label').catch(()=>{}).finally(()=>{shown='';tick();if(!window.still)setInterval(()=>tick(),1000);document.addEventListener('visibilitychange',()=>tick())})}
+else $('clock').remove();
 </script></html>

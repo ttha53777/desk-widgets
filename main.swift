@@ -3,8 +3,12 @@ import WebKit
 
 // MARK: Settings
 let dayStartHour = 8        // the hours-left tile runs from here...
-let dayEndHour = 23         // ...to here
+let dayEndHour = 24         // ...to here (24 is midnight)
 let resetHour = 4           // a new day starts at 4 AM, so late nights count for the day before
+
+/// The current time. DESKWIDGETS_NOW (unix seconds) sets a pretend start time for testing.
+let timeShift = ProcessInfo.processInfo.environment["DESKWIDGETS_NOW"].flatMap(Double.init).map { $0 - Date().timeIntervalSince1970 } ?? 0
+func now() -> Date { Date().addingTimeInterval(timeShift) }
 
 // MARK: State
 struct Day: Codable { var applied = 0; var studied = false; var contributions: Int? }
@@ -24,7 +28,7 @@ final class Store {
             else { try? FileManager.default.moveItem(at: file, to: dir.appendingPathComponent("history-unreadable-\(Int(Date().timeIntervalSince1970)).json")) }
         }
     }
-    static func start(of now: Date = Date()) -> Date {
+    static func start(of now: Date = now()) -> Date {
         let cal = Calendar.current
         let today = cal.date(bySettingHour: resetHour, minute: 0, second: 0, of: now)!
         return now >= today ? today : cal.date(byAdding: .day, value: -1, to: today)!
@@ -38,7 +42,7 @@ final class Store {
         set { days[Store.key(Store.start())] = newValue; save() }
     }
     // GitHub's days change at midnight, not 4 AM, so contributions go by the calendar date.
-    var contributions: Int { days[Store.key(Date())]?.contributions ?? 0 }
+    var contributions: Int { days[Store.key(now())]?.contributions ?? 0 }
     func setContributions(_ n: Int, on day: String) {
         guard days[day]?.contributions != n else { return }
         days[day, default: Day()].contributions = n; save()
@@ -62,9 +66,9 @@ final class Contributions {
         queue.async { [self] in
             guard force || Date().timeIntervalSince(last) > 55 else { return }
             last = Date()
-            let day = Store.key(Date()), iso = ISO8601DateFormatter()
+            let day = Store.key(now()), iso = ISO8601DateFormatter()
             iso.timeZone = .current
-            let from = Calendar.current.startOfDay(for: Date())
+            let from = Calendar.current.startOfDay(for: now())
             let start = iso.string(from: from), end = iso.string(from: Calendar.current.date(byAdding: .day, value: 1, to: from)!.addingTimeInterval(-1))
             let query = """
             {viewer{contributionsCollection(from:"\(start)",to:"\(end)"){contributionCalendar{weeks{contributionDays{date contributionCount}}}}
@@ -112,31 +116,25 @@ final class DeskWebView: WKWebView {
 final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate {
     let store = Store(), contributions = Contributions()
     var panel: DeskPanel!, web: DeskWebView!, loaded = false
+    var clockPanel: DeskPanel!, clock: DeskWebView!
     let snapshot: [String]? = CommandLine.arguments.firstIndex(of: "--snapshot").map { Array(CommandLine.arguments[($0 + 1)...]) }
 
     var awake: NSObjectProtocol?
     func applicationDidFinishLaunching(_ n: Notification) {
         // Without this macOS naps the app whenever other windows cover it. The Mac can still sleep.
         awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Keeping the widgets up to date")
-        let conf = WKWebViewConfiguration()
-        conf.userContentController.add(self, name: "act")
-        web = DeskWebView(frame: .zero, configuration: conf)
-        web.setValue(false, forKey: "drawsBackground")
+        (panel, web) = makePanel(part: "tiles")
+        web.configuration.userContentController.add(self, name: "act")
         web.navigationDelegate = self
         web.onRefresh = { [weak self] in self?.refreshContributions(force: true) }
-
-        panel = DeskPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = false
-        panel.hidesOnDeactivate = false; panel.isReleasedWhenClosed = false
-        // Just above the desktop icons, below every normal window.
-        panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
-        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
-        panel.contentView = web
+        (clockPanel, clock) = makePanel(part: "clock")
+        clockPanel.ignoresMouseEvents = true   // the clock is just print on the wallpaper
         place()
-        panel.orderFrontRegardless()
-
         let html = Bundle.main.url(forResource: "widgets", withExtension: "html")!
-        web.loadFileURL(html, allowingReadAccessTo: html.deletingLastPathComponent())
+        for (p, w) in [(panel!, web!), (clockPanel!, clock!)] {
+            p.orderFrontRegardless()
+            w.loadFileURL(html, allowingReadAccessTo: html.deletingLastPathComponent())
+        }
 
         NotificationCenter.default.addObserver(self, selector: #selector(place), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(woke), name: NSWorkspace.didWakeNotification, object: nil)
@@ -147,12 +145,30 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     }
     @objc func woke() { push(); refreshContributions(force: true) }
 
-    /// Matches the mock: positions are in the wallpaper's 1308 x 736 space.
+    func makePanel(part: String) -> (DeskPanel, DeskWebView) {
+        let conf = WKWebViewConfiguration()
+        let js = "window.part='\(part)';window.still=\(snapshot != nil)"
+        conf.userContentController.addUserScript(WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        let w = DeskWebView(frame: .zero, configuration: conf)
+        w.setValue(false, forKey: "drawsBackground")
+        let p = DeskPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = false
+        p.hidesOnDeactivate = false; p.isReleasedWhenClosed = false
+        // Just above the desktop icons, below every normal window.
+        p.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
+        p.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        p.contentView = w
+        return (p, w)
+    }
+    /// Positions are measured from the top left of a 1440 x 900 screen and scale with the display.
     @objc func place() {
-        guard let s = NSScreen.screens.first else { return }
-        let v = s.visibleFrame, k = min(s.frame.width / 1308, v.height * 0.92 / 580)
-        let w = 440 * k, h = 650 * k
-        panel.setFrame(NSRect(x: v.minX + 40 * k, y: v.midY - h / 2, width: w, height: h), display: true)
+        guard let f = NSScreen.screens.first?.frame else { return }
+        let k = min(f.width / 1440, f.height / 900)
+        func rect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> NSRect {
+            NSRect(x: f.minX + x * k, y: f.maxY - (y + h) * k, width: w * k, height: h * k)
+        }
+        clockPanel.setFrame(rect(0, 40, 680, 320), display: true)
+        panel.setFrame(rect(24, 367, 637.5, 400), display: true)
     }
     func webView(_ w: WKWebView, didFinish n: WKNavigation!) {
         loaded = true; push()
@@ -178,29 +194,40 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
         }
     }
     func push() {
+        if snapshot == nil { clock.evaluateJavaScript("tick()") }
         guard loaded else { return }
         let d = store.today, cal = Calendar.current, start = Store.start()
-        let open = cal.date(bySettingHour: dayStartHour, minute: 0, second: 0, of: start)!
-        let close = cal.date(bySettingHour: dayEndHour, minute: 0, second: 0, of: start)!
-        let mins = Int(max(0, close.timeIntervalSince(max(Date(), open))) / 60)
-        let hours = mins >= 60 ? mins / 60 : (mins > 0 ? 1 : 0)
+        let midnight = cal.startOfDay(for: start)
+        func at(_ h: Int) -> Date { cal.date(bySettingHour: h % 24, minute: 0, second: 0, of: cal.date(byAdding: .day, value: h / 24, to: midnight)!)! }
+        let open = at(dayStartHour), close = at(dayEndHour)
+        let mins = Int(max(0, close.timeIntervalSince(max(now(), open))) / 60 + 0.999)
+        let hours = (mins + 59) / 60   // a window goes dark once its hour is over
         let text = mins >= 60 || mins == 0 ? "\(mins / 60)h" : "\(mins)m"
-        web.evaluateJavaScript("update({applied:\(d.applied),contributions:\(store.contributions),study:\(d.studied),hours:\(hours),timeText:'\(text)'})")
+        let extra = mins >= 60 && mins % 60 > 0 ? "\(mins % 60)m " : ""
+        web.evaluateJavaScript("update({applied:\(d.applied),contributions:\(store.contributions),study:\(d.studied),hours:\(hours),timeText:'\(text)',minText:'\(extra)',label:'\(now() < open ? "today" : "left")',night:\(mins == 0)})")
     }
 
-    // Test hook: --snapshot out.png [javascript to run first]
+    // Test hook: --snapshot out.png [javascript for the tiles] [javascript for the clock]
     var snapped = false
     func takeSnapshot(_ a: [String]) {
         web.evaluateJavaScript((a.count > 1 ? a[1] : "") + ";0") { _, e in
             if let e { print("js error:", e) }
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                self.web.takeSnapshot(with: nil) { img, _ in
-                    if let t = img?.tiffRepresentation, let png = NSBitmapImageRep(data: t)?.representation(using: .png, properties: [:]) {
-                        try? png.write(to: URL(fileURLWithPath: a[0]))
+                self.save(self.web, a[0]) {
+                    self.save(self.clock, a[0] + ".clock.png") {
+                        print("today", self.store.today, "contributions", self.store.contributions, self.panel.frame, self.clockPanel.frame); exit(0)
                     }
-                    print("today", self.store.today, "contributions", self.store.contributions); exit(0)
                 }
             }
+        }
+        if a.count > 2 { clock.evaluateJavaScript(a[2]) { r, e in print("clock js:", r ?? "nil", e.map { "\($0)" } ?? "") } }
+    }
+    func save(_ w: WKWebView, _ path: String, then: @escaping () -> Void) {
+        w.takeSnapshot(with: nil) { img, _ in
+            if let t = img?.tiffRepresentation, let png = NSBitmapImageRep(data: t)?.representation(using: .png, properties: [:]) {
+                try? png.write(to: URL(fileURLWithPath: path))
+            }
+            then()
         }
     }
 }
