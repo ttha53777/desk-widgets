@@ -4,7 +4,7 @@ set -e
 cd "${0:A:h}"
 A="$HOME/Applications/Desk Widgets.app"
 mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources"
-swiftc -O main.swift notch.swift -o "$A/Contents/MacOS/DeskWidgets"
+swiftc -O main.swift notch.swift look.swift jobs.swift -o "$A/Contents/MacOS/DeskWidgets"
 cp widgets.html notch.html media.js "$A/Contents/Resources/"
 cat > "$A/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>

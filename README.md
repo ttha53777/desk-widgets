@@ -16,9 +16,11 @@ Everything resets at 4 AM because I stay up late, except contributions, which fo
 
 My Mac doesn't have a notch, so I made one. Hover over the top middle of the screen to open it. In full screen it stays hidden until you push the mouse to the top.
 
-- **home**: what's playing (with the YouTube thumbnail), a quick + for applications, and a button to keep my Mac awake
-- **apply**: reads the job from my Chrome tab so I can log it, and tells me if I already applied there. It also copies my links and the prompt I use to find internships
-- **focus**: a study timer that checks off study when it's done
+- **music**: what's playing, with the YouTube thumbnail. Drag the bottom edge to skip around
+- **apply**: reads the job from my Chrome tab so I can log it. It checks that the page is really an internship first. It also copies my links and the prompt I use to find internships, and opens my tracker
+- **focus**: a study timer that checks off study when it's done. Drag the bottom edge to set how long
+
+The + for applications and the button that keeps my Mac awake are on every tab.
 
 Control + Option + A logs an application from anywhere.
 
@@ -35,4 +37,4 @@ The first time you open the apply tab, your Mac asks if it can control Chrome. T
 
 Want it there every time you log in? Add it to Login Items in System Settings.
 
-The widgets are in `widgets.html` and `main.swift`, the notch is in `notch.html`, `notch.swift` and `media.js`. I made it to match my wallpaper, so it looks best on a light one. My screen is 1440 x 900 and it scales from there.
+The widgets are in `widgets.html` and `main.swift`, the notch is in `notch.html`, `notch.swift`, `look.swift`, `jobs.swift` and `media.js`. I made it to match my wallpaper, so it looks best on a light one. My screen is 1440 x 900 and it scales from there.

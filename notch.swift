@@ -4,51 +4,6 @@ import IOKit.ps
 import IOKit.pwr_mgt
 import WebKit
 
-// MARK: Jobs
-struct Application: Codable { var id: String; var date: Date; var company: String; var role: String; var url: String }
-
-/// Works out the company and role from a job page's title and address.
-/// `sure` is true only on sites whose titles have a known shape.
-func parseJob(title raw: String, url: String) -> (company: String, role: String, sure: Bool) {
-    let title = raw.replacingOccurrences(of: #"^\(\d+\+?\)\s*"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces)
-    let u = URL(string: url), host = (u?.host ?? "").lowercased(), path = (u?.pathComponents ?? []).filter { $0 != "/" }
-    func on(_ d: String) -> Bool { host == d || host.hasSuffix("." + d) }
-    func nice(_ s: String) -> String {
-        s.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ").split(separator: " ").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
-    }
-    func cut(_ s: String, _ sep: String, last: Bool = false) -> (String, String)? {
-        guard let r = s.range(of: sep, options: last ? [.backwards, .caseInsensitive] : .caseInsensitive) else { return nil }
-        let a = s[..<r.lowerBound].trimmingCharacters(in: .whitespaces), b = s[r.upperBound...].trimmingCharacters(in: .whitespaces)
-        return a.isEmpty || b.isEmpty ? nil : (a, b)
-    }
-    if on("greenhouse.io") {
-        let t = title.replacingOccurrences(of: "Job Application for ", with: "")
-        if let (r, c) = cut(t, " at ", last: true) { return (c, r, true) }
-        return (nice(path.first ?? ""), t, path.contains("jobs"))
-    }
-    if on("lever.co"), let slug = path.first {
-        if let (c, r) = cut(title, " - ") { return (c, r, path.count > 1) }
-        return (nice(slug), title, path.count > 1)
-    }
-    if on("ashbyhq.com"), let slug = path.first {
-        if let (r, c) = cut(title, " @ ", last: true) { return (c, r, path.count > 1) }
-        return (nice(slug), title, path.count > 1)
-    }
-    if on("myworkdayjobs.com") { return (nice(host.components(separatedBy: ".")[0]), title, path.contains("job")) }
-    if on("linkedin.com") || on("joinhandshake.com") {
-        var p = title.components(separatedBy: " | ")
-        if let l = p.last, ["linkedin", "handshake"].contains(l.lowercased()) { p.removeLast() }
-        if p.count >= 2 { return (p[1], p[0], path.contains("jobs") || path.contains("job")) }
-        return ("", p.first ?? "", false)
-    }
-    if on("indeed.com") { return ("", title.components(separatedBy: " - ").first ?? title, false) }
-    let labels = host.components(separatedBy: ".").filter { !["www", "careers", "jobs", "apply", "com", "co", "io", "org", "net", "ai"].contains($0) }
-    let site = nice(labels.last ?? "")
-    if let (r, c) = cut(title, " at ", last: true) { return (c.components(separatedBy: CharacterSet(charactersIn: "|–-")).first!.trimmingCharacters(in: .whitespaces), r, false) }
-    let first = title.components(separatedBy: " | ").first!.components(separatedBy: " - ").first!.components(separatedBy: " – ").first!
-    return (site, first, false)
-}
-
 /// Finds the open YouTube tab that matches a song and returns its video id.
 func youtubeID(song: String, tabs: [[String]]) -> String? {
     func plain(_ s: String) -> String {
@@ -72,18 +27,22 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     let store: Store, changed: () -> Void
     let panel: NotchPanel, web: NotchWebView
     let testing: Bool, testMusic = ProcessInfo.processInfo.environment["DESKWIDGETS_MUSIC"] != nil
-    private var loaded = false, open = false, editing = false, tab = "home"
+    private var loaded = false, open = false, editing = false, tab = "music"
     private var hoverTimer: Timer?, pendingOpen: DispatchWorkItem?, outside = 0
-    private let trigger = TriggerPanel(contentRect: NSRect(x: 0, y: 0, width: 240, height: 32), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-    private let mask = CAShapeLayer()
-    private var shape = "idle", wanted = "idle", fullScreen = false
+    private let trigger = TriggerPanel(contentRect: NSRect(x: 0, y: 0, width: 144, height: 32), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    private let look: NotchLook
+    private var shape = "idle", wanted = "idle", wantedWidth: CGFloat = 134, restWidth: CGFloat = 134
+    private(set) var fullScreen = false
     /// A window that isn't allowed in full screen. When it's missing from the current space, an app is full screen.
     private let probe = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 1, height: 1), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
 
-    init(store: Store, testing: Bool, changed: @escaping () -> Void) {
+    init(store: Store, testing: Bool, sibling: WKWebView?, changed: @escaping () -> Void) {
         self.store = store; self.changed = changed; self.testing = testing
-        web = NotchWebView(frame: .zero, configuration: WKWebViewConfiguration())
-        panel = NotchPanel(contentRect: NSRect(x: 0, y: 0, width: 660, height: 232), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let conf = WKWebViewConfiguration()
+        shareProcess(conf, with: sibling)
+        web = NotchWebView(frame: .zero, configuration: conf)
+        panel = NotchPanel(contentRect: NSRect(origin: .zero, size: NotchLook.size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        look = NotchLook(page: web)
         super.init()
         web.configuration.userContentController.add(self, name: "notch")
         web.setValue(false, forKey: "drawsBackground")
@@ -94,12 +53,7 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
         panel.ignoresMouseEvents = true
-        // The page only draws what's inside. The black shape is a layer mask, so the graphics system animates it on its own.
-        let box = NSView(frame: NSRect(x: 0, y: 0, width: 660, height: 232))
-        box.wantsLayer = true; box.layer?.backgroundColor = .black
-        web.frame = box.bounds; web.autoresizingMask = [.width, .height]; box.addSubview(web)
-        mask.frame = box.bounds; mask.path = Notch.path("idle"); box.layer?.mask = mask
-        panel.contentView = box
+        panel.contentView = look
         probe.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
         probe.alphaValue = 0; probe.ignoresMouseEvents = true; probe.hidesOnDeactivate = false; probe.isReleasedWhenClosed = false
         trigger.level = NSWindow.Level(rawValue: panel.level.rawValue + 1); trigger.collectionBehavior = panel.collectionBehavior
@@ -117,21 +71,23 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(willSleep), name: NSWorkspace.willSleepNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(spaceChanged), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         for (n, asleep) in [(NSWorkspace.screensDidSleepNotification, true), (NSWorkspace.screensDidWakeNotification, false)] {
-            NSWorkspace.shared.notificationCenter.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in self?.screenAsleep = asleep; self?.poll() }
+            NSWorkspace.shared.notificationCenter.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in self?.screenAsleep = asleep; self?.poll(); self?.updateEdge() }
         }
         registerHotKey(); startMedia()
     }
     @objc func place() {
         guard let f = NSScreen.screens.first?.frame else { return }
-        panel.setFrame(NSRect(x: f.midX - 330, y: f.maxY - 232, width: 660, height: 232), display: true)
+        let s = NotchLook.size
+        panel.setFrame(NSRect(x: f.midX - s.width / 2, y: f.maxY - s.height, width: s.width, height: s.height), display: true)
         placeTrigger()
-        mask.contentsScale = NSScreen.screens.first?.backingScaleFactor ?? 2
+        look.setScale(NSScreen.screens.first?.backingScaleFactor ?? 2)
     }
     /// In full screen only the very top edge opens the notch, so it never covers your tabs or video controls.
     private func placeTrigger() {
         guard let f = NSScreen.screens.first?.frame else { return }
         let h: CGFloat = fullScreen ? 2 : 32
-        trigger.setFrame(NSRect(x: f.midX - 120, y: f.maxY - h, width: 240, height: h), display: true)
+        let w = fullScreen ? 240 : restWidth + 10, r = NSRect(x: f.midX - w / 2, y: f.maxY - h, width: w, height: h)
+        if trigger.frame != r { trigger.setFrame(r, display: true) }
     }
     @objc private func spaceChanged() {
         checkFullScreen()
@@ -140,8 +96,8 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     private func checkFullScreen() {
         let now = !probe.isOnActiveSpace
         guard now != fullScreen else { return }
-        fullScreen = now; pendingOpen?.cancel()
-        placeTrigger(); setShape(wanted)
+        fullScreen = now; pendingOpen?.cancel(); poll()
+        placeTrigger(); setShape(wanted, width: wantedWidth)
     }
     func webView(_ w: WKWebView, didFinish n: WKNavigation!) { loaded = true; push(force: true); sendArt() }
     func webViewWebContentProcessDidTerminate(_ w: WKWebView) { loaded = false; w.reload() }
@@ -156,47 +112,51 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         guard loaded else { return }
         let d = store.today
         let state = ["applied": d.applied, "minutes": d.studyMinutes ?? 0, "awake": awake,
-                     "job": ["key": jobKey, "status": jobStatus, "company": jobCompany, "role": jobRole, "dup": duplicate(), "logged": loggedID != nil],
+                     "job": ["key": jobKey, "status": jobStatus, "kind": jobKind, "company": jobCompany, "role": jobRole, "logged": loggedID != nil],
                      "focus": ["len": focusLen, "left": focusLeft, "end": focusEnd.map { $0.timeIntervalSince1970 * 1000 } ?? 0],
-                     "song": song ?? NSNull(), "links": links.mapValues { !$0.isEmpty }, "prompt": !prompt.isEmpty] as [String: Any]
+                     "song": song ?? NSNull(), "links": links.mapValues { !$0.isEmpty }, "prompt": hasPrompt] as [String: Any]
         guard force || lastState?.isEqual(to: state) != true else { return }
         lastState = state as NSDictionary
         js("state", state)
+        updateEdge()
     }
 
     // MARK: Opening and closing
-    /// The notch outline, with the small curves where it meets the top of the screen. Every shape has the same parts, so any two can blend.
-    static func path(_ name: String) -> CGPath {
-        let (w, h, r): (CGFloat, CGFloat, CGFloat) = ["play": (236, 32, 13), "focus": (236, 32, 13), "logged": (290, 32, 13), "peek": (330, 76, 24), "open": (624, 214, 36)][name] ?? (228, 32, 13)
-        let l = 330 - w / 2, m = 330 + w / 2, t: CGFloat = name == "hidden" ? 274 : 232, b = t - h, e: CGFloat = 9, k: CGFloat = 0.4477, p = CGMutablePath()
-        p.move(to: CGPoint(x: l - e, y: t))
-        p.addCurve(to: CGPoint(x: l, y: t - e), control1: CGPoint(x: l - e * k, y: t), control2: CGPoint(x: l, y: t - e * k))
-        p.addLine(to: CGPoint(x: l, y: b + r))
-        p.addCurve(to: CGPoint(x: l + r, y: b), control1: CGPoint(x: l, y: b + r * k), control2: CGPoint(x: l + r * k, y: b))
-        p.addLine(to: CGPoint(x: m - r, y: b))
-        p.addCurve(to: CGPoint(x: m, y: b + r), control1: CGPoint(x: m - r * k, y: b), control2: CGPoint(x: m, y: b + r * k))
-        p.addLine(to: CGPoint(x: m, y: t - e))
-        p.addCurve(to: CGPoint(x: m + e, y: t), control1: CGPoint(x: m, y: t - e * k), control2: CGPoint(x: m + e * k, y: t))
-        p.closeSubpath()
-        return p
-    }
-    private func setShape(_ asked: String) {
-        wanted = asked
+    private func setShape(_ asked: String, width: CGFloat = 0) {
+        wanted = asked; wantedWidth = width
+        if ["idle", "count", "song"].contains(asked), restWidth != width { restWidth = width; placeTrigger() }
         // Full screen only shows the notch when you open it, or for a moment when it has something to say.
-        let name = fullScreen && !["open", "logged"].contains(asked) ? "hidden" : asked
-        guard name != shape else { return }
+        let name = fullScreen && !["open", "note"].contains(asked) ? "hidden" : asked
+        let new = name == "open" ? .open : name == "hidden" ? Shape(w: 200, y: -44) : name == "peek" ? Shape(w: 290, h: 76, r: 26) : Shape(w: width)
+        guard name != shape || new != look.shape else { return }
         shape = name
         if name != "hidden" { if !panel.isVisible, !testing { panel.orderFrontRegardless() } }
         else { DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in   // out of the way, so it costs nothing
             if let self, self.shape == "hidden", !self.open { self.panel.orderOut(nil) }
         } }
-        let new = Notch.path(name), a = CASpringAnimation(keyPath: "path")
-        a.fromValue = mask.presentation()?.path ?? mask.path   // start from wherever it is, so reversing halfway stays smooth
-        a.toValue = new; a.mass = 1; a.stiffness = 560; a.damping = name == "open" ? 41 : 47; a.duration = a.settlingDuration
-        CATransaction.begin(); CATransaction.setDisableActions(true)
-        mask.path = new
-        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { mask.add(a, forKey: "shape") }
-        CATransaction.commit()
+        look.morph(to: new); updateEdge()
+    }
+
+    // MARK: The line along the edge
+    private var edge = "", color = NSColor.white.cgColor, dragging = false, edgeTimer: Timer?
+    /// Moves the line to where the song or timer is, then again once it would have moved by about half a pixel.
+    private func updateEdge() {
+        edgeTimer?.invalidate(); edgeTimer = nil
+        let playing = (song?["r"] as? Double ?? 0) > 0
+        look.music(shown: shape == "song" || shape == "peek", playing: playing && !screenAsleep, color: color)
+        guard !dragging, edge != "sweep" else { return }
+        var part = 0.0, length = 0.0, moving = false
+        if edge == "song", let s = song, let d = s["d"] as? Double, d > 0 { part = elapsed(s) / d; length = d; moving = playing }
+        if edge == "time" { part = (focusEnd.map { max(0, $0.timeIntervalSinceNow) } ?? Double(focusLeft)) / 3600; length = 3600; moving = focusEnd != nil }
+        look.line(shown: length > 0, color: color); look.progress(part)
+        guard moving, !screenAsleep, shape != "hidden" else { return }
+        let t = Timer(timeInterval: min(5, max(open ? 0.5 : 1, length / 1000)), repeats: false) { [weak self] _ in self?.updateEdge() }
+        t.tolerance = 0.2; RunLoop.main.add(t, forMode: .common); edgeTimer = t
+    }
+    private func elapsed(_ s: [String: Any]) -> Double {
+        let r = s["r"] as? Double ?? 0, e = s["e"] as? Double ?? 0, ts = s["ts"] as? Double ?? 0, d = s["d"] as? Double ?? 0
+        let n = max(0, e + (r > 0 ? (Date().timeIntervalSince1970 - ts / 1000) * r : 0))
+        return d > 0 ? min(d, n) : n
     }
     private func hoverStarted() {
         pendingOpen?.cancel()
@@ -207,7 +167,7 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     }
     private func checkMouse() {
         let p = NSEvent.mouseLocation, f = panel.frame
-        let inside = abs(p.x - f.midX) <= 320 && p.y >= f.maxY - 222 && p.y <= f.maxY + 1
+        let inside = abs(p.x - f.midX) <= 276 && p.y >= f.maxY - 166 && p.y <= f.maxY + 1
         outside = inside || editing || NSEvent.pressedMouseButtons != 0 ? 0 : outside + 1
         if outside >= 2 { setOpen(false) }
     }
@@ -220,10 +180,10 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         if o {
             let t = Timer(timeInterval: 0.08, repeats: true) { [weak self] _ in self?.checkMouse() }
             RunLoop.main.add(t, forMode: .common); hoverTimer = t
-            poll(); push()
+            hasPrompt = !prompt.isEmpty; poll(); push()
             if tab == "apply" { readJob() }
         } else {
-            editing = false
+            editing = false; dragging = false; look.handle(nil)
             if panel.isKeyWindow {   // hand the keyboard back to the app you were in
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
                     guard let self, !self.open else { return }
@@ -238,7 +198,18 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         guard let b = m.body as? [String: Any], let a = b["a"] as? String else { return }
         let v = b["v"] as? String ?? ""
         switch a {
-        case "shape": if (v == "open") == open { setShape(v) }
+        case "look":   // which shape to take, and what the line along the edge should show
+            guard (v == "open") == open else { return }
+            let was = edge; edge = b["k"] as? String ?? ""
+            if let c = b["c"] as? [Double], c.count == 3 { color = NSColor(srgbRed: c[0] / 255, green: c[1] / 255, blue: c[2] / 255, alpha: 1).cgColor }
+            setShape(v, width: min(330, max(120, (b["w"] as? NSNumber)?.doubleValue ?? 134)))
+            if edge == "sweep", was != "sweep" { look.line(shown: true, color: color); look.sweep() }
+            updateEdge()
+        case "handle":
+            let n = { (k: String) in (b[k] as? NSNumber)?.doubleValue }
+            guard open, let x = n("x"), let y = n("y") else { dragging = false; look.handle(nil); updateEdge(); return }
+            look.handle(CGPoint(x: x, y: y))
+            if let p = n("p") { dragging = true; look.progress(p) } else if dragging { dragging = false; updateEdge() }
         case "tab": tab = v; if v == "apply" { readJob() }
         case "more": store.today.applied += 1; changed()
         case "awake": setAwake(!awake)
@@ -249,16 +220,15 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         case "link":
             if let n = b["n"] as? String, ["LinkedIn", "GitHub"].contains(n), !v.isEmpty { links[n] = v.contains("://") ? v : "https://" + v; saveLinks(); push() }
         case "job": jobEdited = true; jobCompany = b["co"] as? String ?? ""; jobRole = b["role"] as? String ?? ""; loggedID = nil; push()
-        case "log": log(company: b["co"] as? String ?? "", role: b["role"] as? String ?? "", url: jobURL, count: true); changed()
+        case "log": log(company: b["co"] as? String ?? "", role: b["role"] as? String ?? "", url: jobKind == "none" ? "" : jobURL, count: true); changed()
         case "undo": undo()
         case "list":
             // Your own tracker if links.json has one, otherwise the list saved here.
             if let t = links["Tracker"], let u = URL(string: t), ["https", "http"].contains(u.scheme?.lowercased()) {
                 if testing { print("would open", u) } else { NSWorkspace.shared.open(u); setOpen(false) }
             } else { openList() }
-        case "len": if let n = b["v"] as? Int, [15, 25, 50].contains(n) { focusLen = n; focusLeft = n * 60; focusEnd = nil; updateTicker(); push() }
+        case "len": if let n = b["v"] as? Int, (5...60).contains(n), n % 5 == 0 { focusLen = n; focusLeft = n * 60; focusEnd = nil; dragging = false; updateTicker(); push(force: true) }
         case "focus": focusEnd == nil ? startFocus() : pauseFocus()
-        case "reset": focusLeft = focusLen * 60; focusEnd = nil; updateTicker(); push()
         case "media": media(v, (b["p"] as? NSNumber)?.doubleValue)
         case "edit": editing = b["v"] as? Bool ?? false; if editing { panel.makeKey() }
         case "finish" where testing: finishFocus()
@@ -269,7 +239,7 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 
     // MARK: Applications
     private(set) var applications: [Application] = []
-    private var jobKey = "", jobStatus = "", jobCompany = "", jobRole = "", jobURL = "", jobTitle = "", jobEdited = false, loggedID: String?, chromeAllowed = false
+    private var jobKey = "", jobStatus = "", jobKind = "none", jobCompany = "", jobRole = "", jobURL = "", jobTitle = "", jobEdited = false, loggedID: String?, chromeAllowed = false
     private var appsFile: URL { store.dir.appendingPathComponent("applications.json") }
     private func loadApplications() {
         guard let d = try? Data(contentsOf: appsFile) else { return }
@@ -280,15 +250,6 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     private func saveApplications() {
         let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601; enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         do { try enc.encode(applications).write(to: appsFile, options: .atomic) } catch { NSLog("DeskWidgets: could not save applications: \(error)") }
-    }
-    private func plain(_ s: String) -> String {
-        s.lowercased().replacingOccurrences(of: #"[,.]?\s+(inc|llc|ltd|corp|corporation|co)\.?$"#, with: "", options: .regularExpression).filter { $0.isLetter || $0.isNumber }
-    }
-    private func duplicate() -> String {
-        let c = plain(jobCompany)
-        guard !c.isEmpty, let last = applications.last(where: { plain($0.company) == c && $0.id != loggedID }) else { return "" }
-        let f = DateFormatter(); f.setLocalizedDateFormatFromTemplate("MMMd")
-        return f.string(from: last.date)
     }
     private func log(company: String, role: String, url: String, count: Bool) {
         guard !company.isEmpty else { return }
@@ -320,14 +281,28 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         if jobKey.isEmpty { jobStatus = "loading"; push() }
         chromeTab { [weak self] status, title, url in
             guard let self, !self.editing else { return }
-            self.jobStatus = status; self.chromeAllowed = status == "ok"
-            if status == "ok", url != self.jobURL || (title != self.jobTitle && !self.jobEdited && self.loggedID == nil) { self.showJob(title: title, url: url) }
-            self.push()
+            if status != "ok" || self.jobStatus != "list" { self.jobStatus = status }; self.chromeAllowed = status == "ok"
+            if status != "ok" {
+                if !self.jobEdited, self.loggedID == nil { self.jobKey = ""; self.jobURL = ""; self.jobKind = "none"; self.jobCompany = ""; self.jobRole = "" }
+                return self.push()
+            }
+            // Typed one in on a page that isn't a job? Coming back starts fresh.
+            let fresh = url != self.jobURL || (self.jobKind == "none" && self.loggedID != nil) || (title != self.jobTitle && !self.jobEdited && self.loggedID == nil)
+            guard fresh else { return self.push() }
+            self.jobURL = url; self.jobTitle = title; self.jobEdited = false; self.loggedID = nil
+            identify(title: title, url: url, first: { self.show($0, title: title, url: url, status: "loading") }) { p in
+                guard self.jobURL == url, self.jobTitle == title else { return }   // you moved on meanwhile
+                if !self.jobEdited, self.loggedID == nil { self.show(p, title: title, url: url) }
+                else { self.jobStatus = "ok"; self.jobKind = p.kind == "list" ? "none" : p.kind; self.push() }   // keep what you typed
+            }
         }
     }
-    func showJob(title: String, url: String) {
-        let j = parseJob(title: title, url: url)
-        jobKey = url + " " + title; jobURL = url; jobTitle = title; jobEdited = false; jobCompany = j.company; jobRole = j.role; jobStatus = "ok"; loggedID = nil
+    private func show(_ p: Page, title: String, url: String, status: String = "ok") {
+        let key = url + " " + title
+        jobKey = key + (status == "ok" ? "" : " ..."); jobURL = url; jobTitle = title; jobStatus = p.kind == "list" ? "list" : status
+        let real = p.kind == "intern" || p.kind == "job"
+        jobKind = real ? p.kind : "none"; jobCompany = real ? p.company : ""; jobRole = real ? p.role : ""; jobEdited = false; loggedID = nil
+        push()
     }
     private func openList() {
         // Page titles come from the web, so stop spreadsheets from treating them as formulas.
@@ -354,6 +329,7 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     /// The prompt is a plain text file next to your data, so you can change it without touching the app.
     private var promptFile: URL { store.dir.appendingPathComponent("prompt.txt") }
     private var prompt: String { ((try? String(contentsOf: promptFile, encoding: .utf8)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+    private lazy var hasPrompt = !prompt.isEmpty
     @objc func editPrompt() {
         if !FileManager.default.fileExists(atPath: promptFile.path) { try? Data().write(to: promptFile) }
         guard !testing else { return }
@@ -421,15 +397,18 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         // Save the job too, but only from a page that is clearly a job post and only once you've allowed Chrome.
         guard chromeAllowed, NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.google.Chrome" else { return }
         chromeTab { [weak self] status, title, url in
-            guard let self, status == "ok", parseJob(title: title, url: url).sure else { return }
-            self.showJob(title: title, url: url)
-            self.log(company: self.jobCompany, role: self.jobRole, url: url, count: false)
-            self.js("flash", "Logged \(self.jobCompany)", "\(self.store.today.applied) today"); self.push()
+            guard let self, status == "ok" else { return }
+            identify(title: title, url: url) { p in
+                guard p.kind == "intern" || p.kind == "job", !p.company.isEmpty else { return }
+                self.show(p, title: title, url: url)
+                self.log(company: p.company, role: p.role, url: url, count: false)
+                self.js("flash", "Logged \(p.company)", "\(self.store.today.applied) today"); self.push()
+            }
         }
     }
 
     // MARK: Music
-    private var song: [String: Any]?, artwork = "", helper: Process?, buffer = Data(), lastLine = Data(), failures = 0
+    private var song: [String: Any]?, heard: [String: Any]?, artwork = "", helper: Process?, buffer = Data(), lastLine = Data(), failures = 0
     private var toHelper: FileHandle?, nextPoll: Timer?, screenAsleep = false
     private static var script: String { Bundle.main.path(forResource: "media", ofType: "js")! }
     private func startMedia() {
@@ -445,19 +424,20 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             DispatchQueue.main.async {
                 guard let self else { return }
                 if p.terminationStatus == 0 { self.toHelper = nil; self.buffer = Data(); self.startMedia(); return }   // its normal hourly restart
-                self.toHelper = nil; self.song = nil; self.lastLine = Data(); self.buffer = Data(); self.push(); self.failures += 1
+                self.toHelper = nil; self.song = nil; self.heard = nil; self.lastLine = Data(); self.buffer = Data(); self.push(); self.failures += 1
                 if self.failures <= 5 { DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self.startMedia() } }
             }
         }
         do { try p.run(); helper = p; toHelper = input.fileHandleForWriting; poll() } catch { NSLog("DeskWidgets: music unavailable: \(error)") }
     }
     private func tell(_ line: String) { try? toHelper?.write(contentsOf: Data((line + "\n").utf8)) }
-    /// Asks what's playing, then again in a second, or in two when nothing is happening.
+    /// Asks what's playing, then again in a second. Slower when nothing is playing, and slowest while the notch is hidden.
     private func poll() {
         nextPoll?.invalidate(); nextPoll = nil
         guard toHelper != nil, !screenAsleep else { return }
         tell("poll")
-        let t = Timer(timeInterval: open || (song?["r"] as? Double ?? 0) > 0 ? 1 : 2, repeats: false) { [weak self] _ in self?.poll() }
+        let playing = (song?["r"] as? Double ?? 0) > 0
+        let t = Timer(timeInterval: open ? 1 : fullScreen ? 10 : playing ? 2 : 3, repeats: false) { [weak self] _ in self?.poll() }
         t.tolerance = 0.2; RunLoop.main.add(t, forMode: .common); nextPoll = t
     }
     func stopMedia() { helper?.terminationHandler = nil; helper?.terminate() }
@@ -470,7 +450,8 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             var o = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any]
             let art = o?.removeValue(forKey: "art") as? String
             if let t = o?["t"] as? String, t.isEmpty { o = nil }
-            song = o; push()
+            if o != nil, (o?["ts"] as? Double ?? 0) <= 0 { o?["ts"] = Date().timeIntervalSince1970 * 1000 }
+            song = o; heard = o; push()
             if let o, let art {
                 let key = "\(o["t"] ?? "")|\(o["a"] ?? "")"
                 if !art.isEmpty { artKey = key; artwork = art; sendArt() }
@@ -502,9 +483,8 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             }
         }
     }
-    private static let pictures = URLSession(configuration: .ephemeral)
     private func download(_ id: String, key: String) {
-        Notch.pictures.dataTask(with: URL(string: "https://i.ytimg.com/vi/\(id)/mqdefault.jpg")!) { [weak self] d, r, e in
+        downloads.dataTask(with: URL(string: "https://i.ytimg.com/vi/\(id)/mqdefault.jpg")!) { [weak self] d, r, e in
             DispatchQueue.main.async {
                 guard let self, self.artKey == key else { return }
                 guard let d, (r as? HTTPURLResponse)?.statusCode == 200, d.count < 2_000_000, NSImage(data: d) != nil else { NSLog("DeskWidgets: thumbnail unavailable \(e?.localizedDescription ?? "")"); return }
@@ -517,9 +497,14 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     private func media(_ cmd: String, _ pos: Double?) {
         guard !testing || testMusic, ["toggle", "next", "prev", "seek"].contains(cmd) else { return }
         tell(cmd + (pos.map { " \($0)" } ?? ""))
-        // The page already shows the change. Look again soon, then make sure it matches what really happened.
+        // Show the change right away. Look again soon, then make sure it matches what really happened.
+        if var s = song {
+            s["e"] = cmd == "seek" ? pos ?? 0 : elapsed(s); s["ts"] = Date().timeIntervalSince1970 * 1000
+            if cmd == "toggle" { s["r"] = (s["r"] as? Double ?? 0) > 0 ? 0.0 : 1.0 }
+            if cmd == "seek" || cmd == "toggle" { song = s; push() }
+        }
         for s in [0.15, 0.4, 0.8] { DispatchQueue.main.asyncAfter(deadline: .now() + s) { [weak self] in self?.tell("poll") } }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in self?.push(force: true) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in guard let self else { return }; self.song = self.heard; self.push() }
     }
     private static func run(_ args: [String]) -> (String, String) {
         let p = Process(), o = Pipe(), e = Pipe()

@@ -62,9 +62,9 @@ final class Contributions {
     private let gh = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"].first { FileManager.default.isExecutableFile(atPath: $0) }
 
     /// Calls back with nil when GitHub can't be reached.
-    func refresh(force: Bool = false, done: @escaping (Int?, String) -> Void) {
+    func refresh(force: Bool = false, minAge: Double = 175, done: @escaping (Int?, String) -> Void) {
         queue.async { [self] in
-            guard force || Date().timeIntervalSince(last) > 55 else { return }
+            guard force || Date().timeIntervalSince(last) > minAge else { return }
             last = Date()
             let day = Store.key(now()), iso = ISO8601DateFormatter()
             iso.timeZone = .current
@@ -74,16 +74,19 @@ final class Contributions {
             {viewer{contributionsCollection(from:"\(start)",to:"\(end)"){contributionCalendar{weeks{contributionDays{date contributionCount}}}}
             repositories(first:20,ownerAffiliations:OWNER,isFork:false,orderBy:{field:CREATED_AT,direction:DESC}){nodes{createdAt}}}}
             """
-            let official = number(["api", "graphql", "-f", "query=\(query)", "--jq",
-                "[.data.viewer.contributionsCollection.contributionCalendar.weeks[].contributionDays[]|select(.date==\"\(day)\").contributionCount]|add // 0"])
-            let repos = number(["api", "graphql", "-f", "query=\(query)", "--jq",
-                "[.data.viewer.repositories.nodes[]|select((.createdAt|fromdate)>=\(Int(from.timeIntervalSince1970)))]|length"])
-            let commits = number(["api", "-X", "GET", "search/commits", "-f", "q=author:@me author-date:>=\(start)", "--jq", ".total_count"])
-            let counts = [official, commits.map { $0 + (repos ?? 0) }].compactMap { $0 }
+            var first: [Int]?, commits: [Int]?
+            let group = DispatchGroup()
+            DispatchQueue.global(qos: .utility).async(group: group) { [self] in
+                first = numbers(["api", "graphql", "-f", "query=\(query)", "--jq",
+                    "[([.data.viewer.contributionsCollection.contributionCalendar.weeks[].contributionDays[]|select(.date==\"\(day)\").contributionCount]|add // 0),([.data.viewer.repositories.nodes[]|select((.createdAt|fromdate)>=\(Int(from.timeIntervalSince1970)))]|length)]|join(\" \")"])
+            }
+            commits = numbers(["api", "-X", "GET", "search/commits", "-f", "q=author:@me author-date:>=\(start)", "--jq", ".total_count"])
+            group.wait()
+            let counts = [first?.first, commits?.first.map { $0 + (first?.last ?? 0) }].compactMap { $0 }
             DispatchQueue.main.async { done(counts.max(), day) }
         }
     }
-    private func number(_ args: [String]) -> Int? { gh.flatMap { run($0, args) }.flatMap { Int($0) } }
+    private func numbers(_ args: [String]) -> [Int]? { gh.flatMap { run($0, args) }?.split(separator: " ").compactMap { Int($0) } }
     private func run(_ exe: String, _ args: [String]) -> String? {
         let p = Process(), pipe = Pipe()
         p.executableURL = URL(fileURLWithPath: exe); p.arguments = args
@@ -113,6 +116,14 @@ final class DeskWebView: WKWebView {
     @objc func refresh() { onRefresh() }
 }
 
+/// Puts the web views in one process instead of one each, which saves a lot of memory.
+func shareProcess(_ conf: WKWebViewConfiguration, with other: WKWebView?) {
+    let s = Selector(("_setRelatedWebView:"))
+    guard let other, conf.responds(to: s) else { return }
+    conf.processPool = other.configuration.processPool
+    conf.perform(s, with: other)
+}
+
 final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate {
     let store = Store(), contributions = Contributions()
     var panel: DeskPanel!, web: DeskWebView!, loaded = false
@@ -128,9 +139,10 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
         web.navigationDelegate = self
         web.onRefresh = { [weak self] in self?.refreshContributions(force: true) }
         (clockPanel, clock) = makePanel(part: "clock")
+        clock.navigationDelegate = self
         clockPanel.ignoresMouseEvents = true   // the clock is just print on the wallpaper
         place()
-        notch = Notch(store: store, testing: snapshot != nil) { [weak self] in self?.push() }
+        notch = Notch(store: store, testing: snapshot != nil, sibling: web) { [weak self] in self?.push() }
         let html = Bundle.main.url(forResource: "widgets", withExtension: "html")!
         for (p, w) in [(panel!, web!), (clockPanel!, clock!)] {
             p.orderFrontRegardless()
@@ -139,16 +151,29 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
 
         NotificationCenter.default.addObserver(self, selector: #selector(place), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(woke), name: NSWorkspace.didWakeNotification, object: nil)
-        let t = Timer(timeInterval: 20, repeats: true) { [weak self] _ in self?.push(); self?.refreshContributions() }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(spaceChanged), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        let t = Timer(timeInterval: 20, repeats: true) { [weak self] _ in
+            guard let self, !self.notch.fullScreen else { return }   // nobody can see the desktop, catch up when it's back
+            self.push(); self.refreshContributions()
+        }
         t.tolerance = 5
         RunLoop.main.add(t, forMode: .common)
         if snapshot == nil { refreshContributions(force: true) }
     }
     func applicationWillTerminate(_ n: Notification) { notch?.stopMedia() }
+    @objc func spaceChanged() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            guard let self else { return }
+            self.clock.evaluateJavaScript("run(\(!self.notch.fullScreen));0")
+            guard !self.notch.fullScreen else { return }
+            self.push(); self.refreshContributions(minAge: 55)
+        }
+    }
     @objc func woke() { push(); refreshContributions(force: true) }
 
     func makePanel(part: String) -> (DeskPanel, DeskWebView) {
         let conf = WKWebViewConfiguration()
+        shareProcess(conf, with: web)
         let js = "window.part='\(part)';window.still=\(snapshot != nil)"
         conf.userContentController.addUserScript(WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let w = DeskWebView(frame: .zero, configuration: conf)
@@ -173,10 +198,12 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
         panel.setFrame(rect(24, 367, 637.5, 400), display: true)
     }
     func webView(_ w: WKWebView, didFinish n: WKNavigation!) {
+        if w === clock, snapshot == nil { spaceChanged() }
+        guard w === web else { return }
         loaded = true; push()
         if snapshot != nil { refreshContributions(force: true) }
     }
-    func webViewWebContentProcessDidTerminate(_ w: WKWebView) { loaded = false; w.reload() }
+    func webViewWebContentProcessDidTerminate(_ w: WKWebView) { if w === web { loaded = false }; w.reload() }
 
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
         var d = store.today
@@ -188,8 +215,8 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
         }
         store.today = d; push()
     }
-    func refreshContributions(force: Bool = false) {
-        contributions.refresh(force: force) { [self] n, day in
+    func refreshContributions(force: Bool = false, minAge: Double = 175) {
+        contributions.refresh(force: force, minAge: minAge) { [self] n, day in
             if let n { store.setContributions(n, on: day) }
             push()
             if let s = snapshot, !snapped { snapped = true; takeSnapshot(s) }
@@ -236,8 +263,13 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     }
 }
 
-// Test hook: --parse <title> <url>
-if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--parse" { print(parseJob(title: CommandLine.arguments[2], url: CommandLine.arguments[3])); exit(0) }
+// Test hook: --parse <title> <url> [saved page]
+if CommandLine.arguments.count >= 4, CommandLine.arguments[1] == "--parse" {
+    let p = checkPage(title: CommandLine.arguments[2], url: CommandLine.arguments[3])
+    print(p.kind, "|", p.company, "|", p.role, "|", p.unsure ? "look at \(labelAddress(CommandLine.arguments[3])?.absoluteString ?? "nothing")" : "sure")
+    if CommandLine.arguments.count > 4 { print(readLabel((try? String(contentsOfFile: CommandLine.arguments[4], encoding: .utf8)) ?? "").map { "\($0.kind) | \($0.company) | \($0.role)" } ?? "no label") }
+    exit(0)
+}
 
 // Test hook: --video <song> <tab title> <url>
 if CommandLine.arguments.count == 5, CommandLine.arguments[1] == "--video" { print(youtubeID(song: CommandLine.arguments[2], tabs: [[CommandLine.arguments[3], CommandLine.arguments[4]]]) ?? "none"); exit(0) }

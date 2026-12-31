@@ -96,7 +96,10 @@ const moon=document.createElement('div');moon.id='moon';
 function tick(at){const now=at?new Date(at):new Date();drawTime(now);
  const a=now.getSeconds()/60*2*Math.PI-Math.PI/2,x=Math.cos(a)*ringW,y=Math.sin(a)*34,r=7*Math.PI/180,k=$('clock').clientWidth/680;
  moon.style.transform=`translate(${(18+ringW+x*Math.cos(r)-y*Math.sin(r))*k}px,${(154+x*Math.sin(r)+y*Math.cos(r))*k}px) scale(${k})`;moon.style.zIndex=y<0?1:4}
+// the app stops the clock while a full screen app covers it
+let timer=0;
+function run(on){clearInterval(timer);timer=0;if(!on)return;tick();if(!window.still)timer=setInterval(()=>tick(),1000)}
 if(window.part==='clock'){document.querySelector('.set').remove();$('clock').append(moon);
- document.fonts.load('200px Label').catch(()=>{}).finally(()=>{shown='';tick();if(!window.still)setInterval(()=>tick(),1000);document.addEventListener('visibilitychange',()=>tick())})}
+ document.fonts.load('200px Label').catch(()=>{}).finally(()=>{shown='';run(true);document.addEventListener('visibilitychange',()=>run(!document.hidden))})}
 else $('clock').remove();
 </script></html>
