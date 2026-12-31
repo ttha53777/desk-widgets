@@ -138,12 +138,12 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     }
 
     // MARK: The line along the edge
-    private var edge = "", color = NSColor.white.cgColor, dragging = false, edgeTimer: Timer?
+    private var edge = "", color = NSColor.white.cgColor, songColor = NSColor.white.cgColor, bars = false, dragging = false, edgeTimer: Timer?
     /// Moves the line to where the song or timer is, then again once it would have moved by about half a pixel.
     private func updateEdge() {
         edgeTimer?.invalidate(); edgeTimer = nil
         let playing = (song?["r"] as? Double ?? 0) > 0
-        look.music(shown: shape == "song" || shape == "peek", playing: playing && !screenAsleep, color: color)
+        look.music(shown: bars && shape != "hidden", playing: playing && !screenAsleep, color: songColor)
         guard !dragging, edge != "sweep" else { return }
         var part = 0.0, length = 0.0, moving = false
         if edge == "song", let s = song, let d = s["d"] as? Double, d > 0 { part = elapsed(s) / d; length = d; moving = playing }
@@ -201,7 +201,8 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         case "look":   // which shape to take, and what the line along the edge should show
             guard (v == "open") == open else { return }
             let was = edge; edge = b["k"] as? String ?? ""
-            if let c = b["c"] as? [Double], c.count == 3 { color = NSColor(srgbRed: c[0] / 255, green: c[1] / 255, blue: c[2] / 255, alpha: 1).cgColor }
+            let paint = { (k: String) in (b[k] as? [Double]).flatMap { $0.count == 3 ? NSColor(srgbRed: $0[0] / 255, green: $0[1] / 255, blue: $0[2] / 255, alpha: 1).cgColor : nil } }
+            color = paint("c") ?? color; songColor = paint("s") ?? songColor; bars = b["b"] as? Bool ?? false
             setShape(v, width: min(330, max(120, (b["w"] as? NSNumber)?.doubleValue ?? 134)))
             if edge == "sweep", was != "sweep" { look.line(shown: true, color: color); look.sweep() }
             updateEdge()

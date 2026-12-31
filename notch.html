@@ -14,7 +14,7 @@ svg.i{fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke
 /* closed */
 .small{top:0;height:31px;left:0;right:0;display:flex;align-items:center;justify-content:center;gap:7px;font-size:13px;font-weight:600;white-space:nowrap}
 .small span{color:var(--mut);font-weight:500}.small svg{width:16px;height:16px}
-.awake :is(#idle,#count){transform:translateX(-13px)}
+.awake #idle,.awake #count{transform:translateX(-13px)}body:not(.paused) #count{transform:translateX(-25px)}.awake:not(.paused) #count{transform:translateX(-38px)}
 #note>div{display:flex;align-items:center;gap:7px;max-width:300px}#note b{overflow:hidden;text-overflow:ellipsis;font-weight:600}
 #peek{left:207px;width:164px;top:17px;font-weight:600}#peek div{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#peek div+div{color:var(--mut);font-weight:500;font-size:13px}
 #mini{position:absolute;left:0;top:7px;color:#ffb45c;opacity:0;transition:opacity .2s}#mini svg{width:17px;height:17px;display:block}#mini.on{opacity:1}
@@ -91,18 +91,18 @@ const playing=()=>S.song&&S.song.r>0,elapsed=()=>S.song?clamp(S.song.e+(playing(
 
 /* Picks what to show and tells the app which shape goes with it. */
 function show(){
- const music=S.song&&(playing()||Date.now()-pausedAt<20000),m=open?'open':flashOn?'note':S.focus.end?'count':peeking&&playing()?'peek':music?'song':'idle',a=S.awake?26:0,w={open:520,note:noteW,count:136+a,peek:290,song:212+a,idle:134+a*1.6+Math.max(0,String(S.applied).length-1)*8}[m];
- const view=tab==='music'&&!S.song?'none':tab,k=sweeping?'sweep':open?(view==='music'&&S.song.d>0?'song':view==='focus'?'time':''):m==='count'?'time':m==='song'&&S.song.d>0?'song':'';
+ const music=S.song&&(playing()||Date.now()-pausedAt<20000),m=open?'open':flashOn?'note':S.focus.end?'count':peeking&&playing()?'peek':music?'song':'idle',a=S.awake?26:0,w={open:520,note:noteW,count:136+a+(playing()?50:0),peek:290,song:236+a,idle:134+a*1.6+Math.max(0,String(S.applied).length-1)*8}[m];
+ const view=tab==='music'&&!S.song?'none':tab,k=sweeping?'sweep':open?(view==='music'&&S.song.d>0?'song':view==='focus'?'time':''):m==='count'?'time':'';
  const c=k==='sweep'?[95,227,154]:k==='time'?[255,180,92]:color;
  B.toggle('open',open);B.toggle('awake',S.awake);B.toggle('paused',!playing());
  for(const v of['idle','count','note','peek'])on('#'+v,m===v);on('#full',open);on('#mini',S.awake&&(m==='song'||m==='count'));on('#idle',m==='idle');if(S.awake&&m==='idle')on('#mini',true);
  on('#art',m==='song'||m==='peek'||(open&&view==='music'));
  const x=280-w/2;if(open?view==='music':m==='song'||m==='peek')$('#art').style.transform=open?'translate(42px,48px)':m==='peek'?`translate(${x+16}px,16px) scale(.564)`:`translate(${x+9}px,6px) scale(.256)`;
- if(!open)$('#mini').style.transform=`translate(${280+w/2-(m==='song'?58:28)}px,0)`;
+ if(!open)$('#mini').style.transform=`translate(${280+w/2-(m==='song'||playing()?60:28)}px,0)`;
  const order=['music','none','apply','focus'];all('.view',e=>{e.style.setProperty('--d',order.indexOf(e.dataset.v)<order.indexOf(view)?-1:1);e.classList.toggle('on',e.dataset.v===view)});
  if(open){all('nav button',b=>{const s=b.dataset.t===tab;b.setAttribute('aria-selected',s);if(s){$('#pill').style.width=b.offsetWidth+'px';$('#pill').style.transform=`translateX(${b.offsetLeft}px)`}});glow(view==='focus'?'#ff9a2e':view==='music'?`rgb(${color})`:'')}
  const drag=open&&(k==='song'||(k==='time'&&!S.focus.end));hit.classList.toggle('on',drag);hit.setAttribute('tabindex',drag?0:-1);if(!drag&&shake)handle(false);
- const o={v:m,w,k,c},j=JSON.stringify(o);if(j!==sent){sent=j;send('look',o)}
+ const o={v:m,w,k,c,s:color,b:m==='song'||m==='peek'||(m==='count'&&!!playing())},j=JSON.stringify(o);if(j!==sent){sent=j;send('look',o)}
  const run=open||!!S.focus.end;if(run&&!ticking)ticking=setInterval(tick,1000);else if(!run&&ticking){clearInterval(ticking);ticking=0}}
 function glow(g){if(glow.g===g)return;glow.g=g;const e=document.querySelectorAll('.glow');if(g){glow.n^=1;e[glow.n].style.setProperty('--g',g);e[glow.n].classList.add('on');e[glow.n^1].classList.remove('on')}else e.forEach(x=>x.classList.remove('on'))}glow.n=0;
 function tick(){if(shake?.f==null){text('.ft',mm(left()));times(elapsed());if(shake)handle(true)}if(!open&&!S.focus.end)show()}

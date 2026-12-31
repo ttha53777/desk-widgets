@@ -24,9 +24,9 @@ final class NotchLook: NSView {
         for l in [track, fill] { l.fillColor = nil; l.lineCap = .round; l.opacity = 0; l.lineWidth = 1.8 }
         track.strokeColor = .white; fill.strokeEnd = 0; fill.shadowOffset = .zero; fill.shadowRadius = 4
         knob.path = CGPath(ellipseIn: CGRect(x: -6, y: -6, width: 12, height: 12), transform: nil); knob.fillColor = .white; knob.opacity = 0
-        bars.bounds = CGRect(x: 0, y: 0, width: 17.5, height: 12); bars.anchorPoint = CGPoint(x: 0, y: 1); bars.opacity = 0
-        for i in 0..<4 {
-            let b = CALayer(); b.frame = CGRect(x: CGFloat(i) * 5, y: 0, width: 2.5, height: 12); b.cornerRadius = 1.25
+        bars.bounds = CGRect(x: 0, y: 0, width: 20, height: 14); bars.anchorPoint = CGPoint(x: 0, y: 1); bars.opacity = 0
+        for i in 0..<5 {
+            let b = CALayer(); b.frame = CGRect(x: CGFloat(i) * 4.35, y: 0, width: 2.6, height: 14); b.cornerRadius = 1.3
             b.setValue(0.22, forKeyPath: "transform.scale.y"); bars.addSublayer(b)
         }
         for l in [track, fill, bars, knob] { front.layer?.addSublayer(l) }
@@ -63,7 +63,7 @@ final class NotchLook: NSView {
     }
     private func targets(_ s: Shape) -> [(CALayer, String, Any)] {
         let line = NotchLook.edge(s), out = NotchLook.path(s), width: CGFloat = s.open ? 3 : 1.8, tall = s.h > 40
-        let at = CGPoint(x: (NotchLook.size.width + s.w) / 2 - (tall ? 42 : 30), y: NotchLook.size.height - s.y - (tall ? 32 : 10))
+        let at = CGPoint(x: (NotchLook.size.width + s.w) / 2 - (tall ? 42 : 33), y: NotchLook.size.height - s.y - (tall ? 31 : 9))
         return [(outline, "path", out), (track, "path", line), (fill, "path", line), (track, "lineWidth", width), (fill, "lineWidth", width), (bars, "position", at)]
     }
     func morph(to s: Shape) {
@@ -116,7 +116,7 @@ final class NotchLook: NSView {
         for (i, b) in (bars.sublayers ?? []).enumerated() {
             guard dance else { b.removeAnimation(forKey: "dance"); continue }
             let a = CABasicAnimation(keyPath: "transform.scale.y")
-            a.fromValue = 0.22; a.toValue = 1; a.duration = [0.7, 0.5, 0.86, 0.6][i]; a.autoreverses = true; a.repeatCount = .infinity
+            a.fromValue = 0.22; a.toValue = 1; a.duration = [0.9, 0.62, 0.78, 0.55, 0.95][i]; a.autoreverses = true; a.repeatCount = .infinity
             a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut); a.isRemovedOnCompletion = false
             a.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 20, preferred: 15)   // plenty for bars this small
             b.add(a, forKey: "dance")
