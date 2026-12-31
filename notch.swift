@@ -58,7 +58,9 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     private var hoverTimer: Timer?, pendingOpen: DispatchWorkItem?, outside = 0
     private let trigger = TriggerPanel(contentRect: NSRect(x: 0, y: 0, width: 240, height: 32), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     private let mask = CAShapeLayer()
-    private var shape = "idle"
+    private var shape = "idle", wanted = "idle", fullScreen = false
+    /// A window that isn't allowed in full screen. When it's missing from the current space, an app is full screen.
+    private let probe = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 1, height: 1), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
 
     init(store: Store, testing: Bool, changed: @escaping () -> Void) {
         self.store = store; self.changed = changed; self.testing = testing
@@ -72,7 +74,7 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = false
         panel.hidesOnDeactivate = false; panel.isReleasedWhenClosed = false
         panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
-        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
         panel.ignoresMouseEvents = true
         // The page only draws what's inside. The black shape is a layer mask, so the graphics system animates it on its own.
         let box = NSView(frame: NSRect(x: 0, y: 0, width: 660, height: 232))
@@ -80,19 +82,22 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         web.frame = box.bounds; web.autoresizingMask = [.width, .height]; box.addSubview(web)
         mask.frame = box.bounds; mask.path = Notch.path("idle"); box.layer?.mask = mask
         panel.contentView = box
+        probe.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
+        probe.alphaValue = 0; probe.ignoresMouseEvents = true; probe.hidesOnDeactivate = false; probe.isReleasedWhenClosed = false
         trigger.level = NSWindow.Level(rawValue: panel.level.rawValue + 1); trigger.collectionBehavior = panel.collectionBehavior
         trigger.onEnter = { [weak self] in self?.hoverStarted() }
         trigger.onExit = { [weak self] in self?.pendingOpen?.cancel() }
         trigger.onClick = { [weak self] in self?.pendingOpen?.cancel(); self?.setOpen(true) }
         loadApplications(); loadLinks()
         place()
-        if !testing { panel.orderFrontRegardless(); trigger.orderFrontRegardless() }
+        if !testing { probe.orderFrontRegardless(); panel.orderFrontRegardless(); trigger.orderFrontRegardless(); spaceChanged() }
         let html = Bundle.main.url(forResource: "notch", withExtension: "html")!
         web.loadFileURL(html, allowingReadAccessTo: html.deletingLastPathComponent())
         if testMusic { startMedia() }
         guard !testing else { return }
         NotificationCenter.default.addObserver(self, selector: #selector(place), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(willSleep), name: NSWorkspace.willSleepNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(spaceChanged), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         for (n, asleep) in [(NSWorkspace.screensDidSleepNotification, true), (NSWorkspace.screensDidWakeNotification, false)] {
             NSWorkspace.shared.notificationCenter.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in self?.screenAsleep = asleep; self?.poll() }
         }
@@ -101,8 +106,24 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     @objc func place() {
         guard let f = NSScreen.screens.first?.frame else { return }
         panel.setFrame(NSRect(x: f.midX - 330, y: f.maxY - 232, width: 660, height: 232), display: true)
-        trigger.setFrame(NSRect(x: f.midX - 120, y: f.maxY - 32, width: 240, height: 32), display: true)
+        placeTrigger()
         mask.contentsScale = NSScreen.screens.first?.backingScaleFactor ?? 2
+    }
+    /// In full screen only the very top edge opens the notch, so it never covers your tabs or video controls.
+    private func placeTrigger() {
+        guard let f = NSScreen.screens.first?.frame else { return }
+        let h: CGFloat = fullScreen ? 2 : 32
+        trigger.setFrame(NSRect(x: f.midX - 120, y: f.maxY - h, width: 240, height: h), display: true)
+    }
+    @objc private func spaceChanged() {
+        checkFullScreen()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.checkFullScreen() }   // once the slide has settled
+    }
+    private func checkFullScreen() {
+        let now = !probe.isOnActiveSpace
+        guard now != fullScreen else { return }
+        fullScreen = now; pendingOpen?.cancel()
+        placeTrigger(); setShape(wanted)
     }
     func webView(_ w: WKWebView, didFinish n: WKNavigation!) { loaded = true; push(force: true); sendArt() }
     func webViewWebContentProcessDidTerminate(_ w: WKWebView) { loaded = false; w.reload() }
@@ -129,7 +150,7 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     /// The notch outline, with the small curves where it meets the top of the screen. Every shape has the same parts, so any two can blend.
     static func path(_ name: String) -> CGPath {
         let (w, h, r): (CGFloat, CGFloat, CGFloat) = ["play": (236, 32, 13), "focus": (236, 32, 13), "logged": (290, 32, 13), "peek": (330, 76, 24), "open": (624, 214, 36)][name] ?? (228, 32, 13)
-        let l = 330 - w / 2, m = 330 + w / 2, t: CGFloat = 232, b = t - h, e: CGFloat = 9, k: CGFloat = 0.4477, p = CGMutablePath()
+        let l = 330 - w / 2, m = 330 + w / 2, t: CGFloat = name == "hidden" ? 274 : 232, b = t - h, e: CGFloat = 9, k: CGFloat = 0.4477, p = CGMutablePath()
         p.move(to: CGPoint(x: l - e, y: t))
         p.addCurve(to: CGPoint(x: l, y: t - e), control1: CGPoint(x: l - e * k, y: t), control2: CGPoint(x: l, y: t - e * k))
         p.addLine(to: CGPoint(x: l, y: b + r))
@@ -141,9 +162,16 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         p.closeSubpath()
         return p
     }
-    private func setShape(_ name: String) {
+    private func setShape(_ asked: String) {
+        wanted = asked
+        // Full screen only shows the notch when you open it, or for a moment when it has something to say.
+        let name = fullScreen && !["open", "logged"].contains(asked) ? "hidden" : asked
         guard name != shape else { return }
         shape = name
+        if name != "hidden" { if !panel.isVisible, !testing { panel.orderFrontRegardless() } }
+        else { DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in   // out of the way, so it costs nothing
+            if let self, self.shape == "hidden", !self.open { self.panel.orderOut(nil) }
+        } }
         let new = Notch.path(name), a = CASpringAnimation(keyPath: "path")
         a.fromValue = mask.presentation()?.path ?? mask.path   // start from wherever it is, so reversing halfway stays smooth
         a.toValue = new; a.mass = 1; a.stiffness = 560; a.damping = name == "open" ? 41 : 47; a.duration = a.settlingDuration
@@ -157,7 +185,7 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         // A short pause, so passing through on the way to a menu doesn't open it.
         let w = DispatchWorkItem { [weak self] in self?.setOpen(true) }
         pendingOpen = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: w)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (fullScreen ? 0.18 : 0.08), execute: w)
     }
     private func checkMouse() {
         let p = NSEvent.mouseLocation, f = panel.frame
@@ -181,7 +209,7 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             if panel.isKeyWindow {   // hand the keyboard back to the app you were in
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
                     guard let self, !self.open else { return }
-                    self.panel.orderOut(nil); self.panel.orderFrontRegardless(); self.trigger.orderFrontRegardless()
+                    self.panel.orderOut(nil); if self.shape != "hidden" { self.panel.orderFrontRegardless() }; self.trigger.orderFrontRegardless()
                 }
             }
         }

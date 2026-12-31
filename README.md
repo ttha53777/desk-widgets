@@ -14,7 +14,7 @@ Everything resets at 4 AM because I stay up late, except contributions, which fo
 
 ## The notch
 
-My Mac doesn't have a notch, so I made one. Hover over the top middle of the screen to open it.
+My Mac doesn't have a notch, so I made one. Hover over the top middle of the screen to open it. In full screen it stays hidden until you push the mouse to the top.
 
 - **home**: what's playing, a quick + for applications, and a button to keep my Mac awake
 - **apply**: reads the job from my Chrome tab so I can log it, and tells me if I already applied there
