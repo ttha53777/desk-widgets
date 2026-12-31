@@ -158,7 +158,7 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         let state = ["applied": d.applied, "minutes": d.studyMinutes ?? 0, "awake": awake,
                      "job": ["key": jobKey, "status": jobStatus, "company": jobCompany, "role": jobRole, "dup": duplicate(), "logged": loggedID != nil],
                      "focus": ["len": focusLen, "left": focusLeft, "end": focusEnd.map { $0.timeIntervalSince1970 * 1000 } ?? 0],
-                     "song": song ?? NSNull(), "links": links.mapValues { !$0.isEmpty }] as [String: Any]
+                     "song": song ?? NSNull(), "links": links.mapValues { !$0.isEmpty }, "prompt": !prompt.isEmpty] as [String: Any]
         guard force || lastState?.isEqual(to: state) != true else { return }
         lastState = state as NSDictionary
         js("state", state)
@@ -220,7 +220,7 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         if o {
             let t = Timer(timeInterval: 0.08, repeats: true) { [weak self] _ in self?.checkMouse() }
             RunLoop.main.add(t, forMode: .common); hoverTimer = t
-            poll()
+            poll(); push()
             if tab == "apply" { readJob() }
         } else {
             editing = false
@@ -244,6 +244,8 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         case "awake": setAwake(!awake)
         case "copy":
             if let l = links[b["n"] as? String ?? ""], !l.isEmpty { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(l, forType: .string) }
+        case "prompt":
+            if prompt.isEmpty { editPrompt() } else { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(prompt, forType: .string) }
         case "link":
             if let n = b["n"] as? String, ["LinkedIn", "GitHub"].contains(n), !v.isEmpty { links[n] = v.contains("://") ? v : "https://" + v; saveLinks(); push() }
         case "job": jobEdited = true; jobCompany = b["co"] as? String ?? ""; jobRole = b["role"] as? String ?? ""; loggedID = nil; push()
@@ -345,6 +347,14 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         try? enc.encode(links).write(to: linksFile, options: .atomic)
     }
     @objc func editLinks() { saveLinks(); NSWorkspace.shared.open([linksFile], withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"), configuration: NSWorkspace.OpenConfiguration()) }
+    /// The prompt is a plain text file next to your data, so you can change it without touching the app.
+    private var promptFile: URL { store.dir.appendingPathComponent("prompt.txt") }
+    private var prompt: String { ((try? String(contentsOf: promptFile, encoding: .utf8)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+    @objc func editPrompt() {
+        if !FileManager.default.fileExists(atPath: promptFile.path) { try? Data().write(to: promptFile) }
+        guard !testing else { return }
+        NSWorkspace.shared.open([promptFile], withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"), configuration: NSWorkspace.OpenConfiguration())
+    }
     @objc func menuList() { openList() }
 
     // MARK: Caffeinate
@@ -536,7 +546,7 @@ final class NotchWebView: WKWebView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         menu.removeAllItems()
-        for (t, s) in [("Open Applications List", #selector(Notch.menuList)), ("Edit Links", #selector(Notch.editLinks))] {
+        for (t, s) in [("Open Applications List", #selector(Notch.menuList)), ("Edit Prompt", #selector(Notch.editPrompt)), ("Edit Links", #selector(Notch.editLinks))] {
             let i = NSMenuItem(title: t, action: s, keyEquivalent: ""); i.target = owner; menu.addItem(i)
         }
         menu.addItem(.separator())
