@@ -251,7 +251,11 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         case "job": jobEdited = true; jobCompany = b["co"] as? String ?? ""; jobRole = b["role"] as? String ?? ""; loggedID = nil; push()
         case "log": log(company: b["co"] as? String ?? "", role: b["role"] as? String ?? "", url: jobURL, count: true); changed()
         case "undo": undo()
-        case "list": openList()
+        case "list":
+            // Your own tracker if links.json has one, otherwise the list saved here.
+            if let t = links["Tracker"], let u = URL(string: t), ["https", "http"].contains(u.scheme?.lowercased()) {
+                if testing { print("would open", u) } else { NSWorkspace.shared.open(u); setOpen(false) }
+            } else { openList() }
         case "len": if let n = b["v"] as? Int, [15, 25, 50].contains(n) { focusLen = n; focusLeft = n * 60; focusEnd = nil; updateTicker(); push() }
         case "focus": focusEnd == nil ? startFocus() : pauseFocus()
         case "reset": focusLeft = focusLen * 60; focusEnd = nil; updateTicker(); push()
