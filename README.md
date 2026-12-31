@@ -1,0 +1,25 @@
+# desk widgets
+
+I wanna be more productive, so I made some widgets that sit on my Mac desktop and keep me honest.
+
+<img src="screenshot.png" width="360" alt="The four widgets">
+
+- **applied**: internships I applied to today. Click to add one.
+- **commits**: my commits today, from my laptop and GitHub
+- **study**: click it when I've studied
+- **hours left**: how much of the day I have left
+
+Everything resets at 4 AM because I stay up late.
+
+## Run it
+
+You need a Mac with Xcode Command Line Tools. Sign in to the `gh` CLI if you want GitHub commits counted too.
+
+```
+./build.sh
+open ~/Applications/"Desk Widgets.app"
+```
+
+Want it there every time you log in? Add it to Login Items in System Settings.
+
+The look is in `widgets.html`, everything else is in `main.swift`. I made it to match my wallpaper, so it looks best on a light one.
