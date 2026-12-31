@@ -12,6 +12,16 @@ I wanna be more productive, so I made some widgets that sit on my Mac desktop an
 
 Everything resets at 4 AM because I stay up late, except contributions, which follow GitHub and reset at midnight.
 
+## The notch
+
+My Mac doesn't have a notch, so I made one. Hover over the top middle of the screen to open it.
+
+- **home**: what's playing, a quick + for applications, and a button to keep my Mac awake
+- **apply**: reads the job from my Chrome tab so I can log it, and tells me if I already applied there
+- **focus**: a study timer that checks off study when it's done
+
+Control + Option + A logs an application from anywhere.
+
 ## Run it
 
 You need a Mac with Xcode Command Line Tools. Sign in to the `gh` CLI so it can see your contributions.
@@ -21,6 +31,8 @@ You need a Mac with Xcode Command Line Tools. Sign in to the `gh` CLI so it can 
 open ~/Applications/"Desk Widgets.app"
 ```
 
+The first time you open the apply tab, your Mac asks if it can control Chrome. That is just to read the tab.
+
 Want it there every time you log in? Add it to Login Items in System Settings.
 
-The look is in `widgets.html`, everything else is in `main.swift`. I made it to match my wallpaper, so it looks best on a light one. My screen is 1440 x 900 and it scales from there.
+The widgets are in `widgets.html` and `main.swift`, the notch is in `notch.html`, `notch.swift` and `media.js`. I made it to match my wallpaper, so it looks best on a light one. My screen is 1440 x 900 and it scales from there.

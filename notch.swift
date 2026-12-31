@@ -1,0 +1,397 @@
+import AppKit
+import Carbon.HIToolbox
+import IOKit.ps
+import IOKit.pwr_mgt
+import WebKit
+
+// MARK: Jobs
+struct Application: Codable { var id: String; var date: Date; var company: String; var role: String; var url: String }
+
+/// Works out the company and role from a job page's title and address.
+/// `sure` is true only on sites whose titles have a known shape.
+func parseJob(title raw: String, url: String) -> (company: String, role: String, sure: Bool) {
+    let title = raw.replacingOccurrences(of: #"^\(\d+\+?\)\s*"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+    let u = URL(string: url), host = (u?.host ?? "").lowercased(), path = (u?.pathComponents ?? []).filter { $0 != "/" }
+    func on(_ d: String) -> Bool { host == d || host.hasSuffix("." + d) }
+    func nice(_ s: String) -> String {
+        s.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ").split(separator: " ").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+    }
+    func cut(_ s: String, _ sep: String, last: Bool = false) -> (String, String)? {
+        guard let r = s.range(of: sep, options: last ? [.backwards, .caseInsensitive] : .caseInsensitive) else { return nil }
+        let a = s[..<r.lowerBound].trimmingCharacters(in: .whitespaces), b = s[r.upperBound...].trimmingCharacters(in: .whitespaces)
+        return a.isEmpty || b.isEmpty ? nil : (a, b)
+    }
+    if on("greenhouse.io") {
+        let t = title.replacingOccurrences(of: "Job Application for ", with: "")
+        if let (r, c) = cut(t, " at ", last: true) { return (c, r, true) }
+        return (nice(path.first ?? ""), t, path.contains("jobs"))
+    }
+    if on("lever.co"), let slug = path.first {
+        if let (c, r) = cut(title, " - ") { return (c, r, path.count > 1) }
+        return (nice(slug), title, path.count > 1)
+    }
+    if on("ashbyhq.com"), let slug = path.first {
+        if let (r, c) = cut(title, " @ ", last: true) { return (c, r, path.count > 1) }
+        return (nice(slug), title, path.count > 1)
+    }
+    if on("myworkdayjobs.com") { return (nice(host.components(separatedBy: ".")[0]), title, path.contains("job")) }
+    if on("linkedin.com") || on("joinhandshake.com") {
+        var p = title.components(separatedBy: " | ")
+        if let l = p.last, ["linkedin", "handshake"].contains(l.lowercased()) { p.removeLast() }
+        if p.count >= 2 { return (p[1], p[0], path.contains("jobs") || path.contains("job")) }
+        return ("", p.first ?? "", false)
+    }
+    if on("indeed.com") { return ("", title.components(separatedBy: " - ").first ?? title, false) }
+    let labels = host.components(separatedBy: ".").filter { !["www", "careers", "jobs", "apply", "com", "co", "io", "org", "net", "ai"].contains($0) }
+    let site = nice(labels.last ?? "")
+    if let (r, c) = cut(title, " at ", last: true) { return (c.components(separatedBy: CharacterSet(charactersIn: "|–-")).first!.trimmingCharacters(in: .whitespaces), r, false) }
+    let first = title.components(separatedBy: " | ").first!.components(separatedBy: " - ").first!.components(separatedBy: " – ").first!
+    return (site, first, false)
+}
+
+// MARK: Notch
+final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+    let store: Store, changed: () -> Void
+    let panel: NotchPanel, web: NotchWebView
+    let testing: Bool, testMusic = ProcessInfo.processInfo.environment["DESKWIDGETS_MUSIC"] != nil
+    private var loaded = false, open = false, editing = false, tab = "home"
+    private var monitors: [Any] = [], hoverTimer: Timer?, pendingOpen: DispatchWorkItem?
+
+    init(store: Store, testing: Bool, changed: @escaping () -> Void) {
+        self.store = store; self.changed = changed; self.testing = testing
+        web = NotchWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        panel = NotchPanel(contentRect: NSRect(x: 0, y: 0, width: 660, height: 232), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        super.init()
+        web.configuration.userContentController.add(self, name: "notch")
+        web.setValue(false, forKey: "drawsBackground")
+        web.navigationDelegate = self
+        web.owner = self
+        panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = false
+        panel.hidesOnDeactivate = false; panel.isReleasedWhenClosed = false
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
+        panel.ignoresMouseEvents = true
+        panel.contentView = web
+        loadApplications(); loadLinks()
+        place()
+        if !testing { panel.orderFrontRegardless() }
+        let html = Bundle.main.url(forResource: "notch", withExtension: "html")!
+        web.loadFileURL(html, allowingReadAccessTo: html.deletingLastPathComponent())
+        if testMusic { startMedia() }
+        guard !testing else { return }
+        NotificationCenter.default.addObserver(self, selector: #selector(place), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(willSleep), name: NSWorkspace.willSleepNotification, object: nil)
+        watchMouse(); registerHotKey(); startMedia()
+        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+        RunLoop.main.add(t, forMode: .common)
+    }
+    @objc func place() {
+        guard let f = NSScreen.screens.first?.frame else { return }
+        panel.setFrame(NSRect(x: f.midX - 330, y: f.maxY - 232, width: 660, height: 232), display: true)
+    }
+    func webView(_ w: WKWebView, didFinish n: WKNavigation!) { loaded = true; push(); sendArt() }
+    func webViewWebContentProcessDidTerminate(_ w: WKWebView) { loaded = false; w.reload() }
+
+    // MARK: Sending state to the page
+    private func js(_ fn: String, _ args: Any...) {
+        guard loaded, let d = try? JSONSerialization.data(withJSONObject: args), let s = String(data: d, encoding: .utf8) else { return }
+        web.evaluateJavaScript("\(fn)(...\(s));0")
+    }
+    func push() {
+        let d = store.today
+        js("state", ["applied": d.applied, "minutes": d.studyMinutes ?? 0, "awake": awake,
+                     "job": ["key": jobKey, "status": jobStatus, "company": jobCompany, "role": jobRole, "dup": duplicate(), "logged": loggedID != nil],
+                     "focus": ["len": focusLen, "left": focusLeft, "end": focusEnd.map { $0.timeIntervalSince1970 * 1000 } ?? 0],
+                     "song": song ?? NSNull(), "links": links.mapValues { !$0.isEmpty }] as [String: Any])
+    }
+
+    // MARK: Opening and closing
+    private func watchMouse() {
+        let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged]
+        if let m = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] _ in self?.hover() }) { monitors.append(m) }
+        if let m = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] e in self?.hover(); return e }) { monitors.append(m) }
+    }
+    private func hover() {
+        let p = NSEvent.mouseLocation, f = panel.frame
+        func inside(_ w: CGFloat, _ h: CGFloat) -> Bool { abs(p.x - f.midX) <= w / 2 && p.y >= f.maxY - h && p.y <= f.maxY + 1 }
+        if open {
+            if !inside(640, 222), !editing, NSEvent.pressedMouseButtons == 0 { setOpen(false) }
+        } else if panel.isVisible, panel.isOnActiveSpace, inside(236, 32) {
+            guard pendingOpen == nil else { return }
+            // A short pause, so passing through on the way to a menu doesn't open it.
+            let w = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.pendingOpen = nil; self.setOpen(true)
+            }
+            pendingOpen = w
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: w)
+        } else { pendingOpen?.cancel(); pendingOpen = nil }
+    }
+    func setOpen(_ o: Bool) {
+        guard o != open else { return }
+        open = o; panel.ignoresMouseEvents = !o
+        js("setOpen", o)
+        hoverTimer?.invalidate(); hoverTimer = nil
+        if o {
+            let t = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in self?.hover() }
+            RunLoop.main.add(t, forMode: .common); hoverTimer = t
+            if tab == "apply" { readJob() }
+        } else {
+            editing = false
+            if panel.isKeyWindow {   // hand the keyboard back to the app you were in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                    guard let self, !self.open else { return }
+                    self.panel.orderOut(nil); self.panel.orderFrontRegardless()
+                }
+            }
+        }
+    }
+
+    // MARK: Clicks
+    func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+        guard let b = m.body as? [String: Any], let a = b["a"] as? String else { return }
+        let v = b["v"] as? String ?? ""
+        switch a {
+        case "tab": tab = v; if v == "apply" { readJob() }
+        case "more": store.today.applied += 1; changed()
+        case "awake": setAwake(!awake)
+        case "copy":
+            if let l = links[b["n"] as? String ?? ""], !l.isEmpty { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(l, forType: .string) }
+        case "link":
+            if let n = b["n"] as? String, ["LinkedIn", "GitHub"].contains(n), !v.isEmpty { links[n] = v.contains("://") ? v : "https://" + v; saveLinks(); push() }
+        case "job": jobEdited = true; jobCompany = b["co"] as? String ?? ""; jobRole = b["role"] as? String ?? ""; loggedID = nil; push()
+        case "log": log(company: b["co"] as? String ?? "", role: b["role"] as? String ?? "", url: jobURL, count: true); changed()
+        case "undo": undo()
+        case "list": openList()
+        case "len": if let n = b["v"] as? Int, [15, 25, 50].contains(n) { focusLen = n; focusLeft = n * 60; focusEnd = nil; push() }
+        case "focus": focusEnd == nil ? startFocus() : pauseFocus()
+        case "reset": focusLeft = focusLen * 60; focusEnd = nil; push()
+        case "media": media(v, (b["p"] as? NSNumber)?.doubleValue)
+        case "edit": editing = b["v"] as? Bool ?? false; if editing { panel.makeKey() }
+        case "finish" where testing: finishFocus()
+        case "close": editing = false; setOpen(false)
+        default: break
+        }
+    }
+
+    // MARK: Applications
+    private(set) var applications: [Application] = []
+    private var jobKey = "", jobStatus = "", jobCompany = "", jobRole = "", jobURL = "", jobTitle = "", jobEdited = false, loggedID: String?, chromeAllowed = false
+    private var appsFile: URL { store.dir.appendingPathComponent("applications.json") }
+    private func loadApplications() {
+        guard let d = try? Data(contentsOf: appsFile) else { return }
+        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
+        if let a = try? dec.decode([Application].self, from: d) { applications = a }
+        else { try? FileManager.default.moveItem(at: appsFile, to: store.dir.appendingPathComponent("applications-unreadable-\(Int(Date().timeIntervalSince1970)).json")) }
+    }
+    private func saveApplications() {
+        let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601; enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        do { try enc.encode(applications).write(to: appsFile, options: .atomic) } catch { NSLog("DeskWidgets: could not save applications: \(error)") }
+    }
+    private func plain(_ s: String) -> String {
+        s.lowercased().replacingOccurrences(of: #"[,.]?\s+(inc|llc|ltd|corp|corporation|co)\.?$"#, with: "", options: .regularExpression).filter { $0.isLetter || $0.isNumber }
+    }
+    private func duplicate() -> String {
+        let c = plain(jobCompany)
+        guard !c.isEmpty, let last = applications.last(where: { plain($0.company) == c && $0.id != loggedID }) else { return "" }
+        let f = DateFormatter(); f.setLocalizedDateFormatFromTemplate("MMMd")
+        return f.string(from: last.date)
+    }
+    private func log(company: String, role: String, url: String, count: Bool) {
+        guard !company.isEmpty else { return }
+        let a = Application(id: UUID().uuidString, date: now(), company: String(company.prefix(200)), role: String(role.prefix(300)), url: url)
+        applications.append(a); saveApplications()
+        jobCompany = company; jobRole = role; loggedID = a.id
+        if count { store.today.applied += 1 }
+    }
+    private func undo() {
+        guard let id = loggedID, let i = applications.firstIndex(where: { $0.id == id }) else { return }
+        applications.remove(at: i); saveApplications(); loggedID = nil
+        store.today.applied = max(0, store.today.applied - 1); changed()
+    }
+    /// Asks Chrome for the front tab's title and address. Only runs when the Apply tab is open or the shortcut is used.
+    private func chromeTab(_ done: @escaping (_ status: String, _ title: String, _ url: String) -> Void) {
+        guard !NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome").isEmpty else { return done("none", "", "") }
+        let script = "const w=Application('com.google.Chrome').windows; if(!w.length||w[0].mode()==='incognito')'';else{const t=w[0].activeTab;JSON.stringify([t.title(),t.url()])}"
+        DispatchQueue.global().async {
+            let (out, err) = Notch.run(["-l", "JavaScript", "-e", script])
+            DispatchQueue.main.async {
+                if err.contains("-1743") || err.localizedCaseInsensitiveContains("not authorized") { return done("denied", "", "") }
+                guard let d = out.data(using: .utf8), let a = try? JSONDecoder().decode([String].self, from: d), a.count == 2, a[1].hasPrefix("http") else { return done("none", "", "") }
+                done("ok", a[0], a[1])
+            }
+        }
+    }
+    func readJob() {
+        guard !testing else { return }
+        if jobKey.isEmpty { jobStatus = "loading"; push() }
+        chromeTab { [weak self] status, title, url in
+            guard let self, !self.editing else { return }
+            self.jobStatus = status; self.chromeAllowed = status == "ok"
+            if status == "ok", url != self.jobURL || (title != self.jobTitle && !self.jobEdited && self.loggedID == nil) { self.showJob(title: title, url: url) }
+            self.push()
+        }
+    }
+    func showJob(title: String, url: String) {
+        let j = parseJob(title: title, url: url)
+        jobKey = url + " " + title; jobURL = url; jobTitle = title; jobEdited = false; jobCompany = j.company; jobRole = j.role; jobStatus = "ok"; loggedID = nil
+    }
+    private func openList() {
+        // Page titles come from the web, so stop spreadsheets from treating them as formulas.
+        func cell(_ s: String) -> String {
+            let t = s.first.map { "=+-@\t\r".contains($0) } == true ? "'" + s : s
+            return "\"" + t.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        }
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd HH:mm"
+        let rows = applications.reversed().map { [f.string(from: $0.date), $0.company, $0.role, $0.url].map(cell).joined(separator: ",") }
+        let file = store.dir.appendingPathComponent("applications.csv")
+        try? ("\u{FEFF}Date,Company,Role,Link\n" + rows.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+        if !testing { NSWorkspace.shared.open(file) }
+    }
+
+    // MARK: Links
+    private var links: [String: String] = [:]
+    private var linksFile: URL { store.dir.appendingPathComponent("links.json") }
+    private func loadLinks() { links = (try? JSONDecoder().decode([String: String].self, from: Data(contentsOf: linksFile))) ?? [:] }
+    private func saveLinks() {
+        let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        try? enc.encode(links).write(to: linksFile, options: .atomic)
+    }
+    @objc func editLinks() { saveLinks(); NSWorkspace.shared.open([linksFile], withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"), configuration: NSWorkspace.OpenConfiguration()) }
+    @objc func menuList() { openList() }
+
+    // MARK: Caffeinate
+    private(set) var awake = false
+    private var assertion: IOPMAssertionID = 0
+    func setAwake(_ on: Bool) {
+        guard on != awake else { return }
+        if on { awake = IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleDisplaySleep as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn), "Desk Widgets Caffeinate" as CFString, &assertion) == kIOReturnSuccess }
+        else { IOPMAssertionRelease(assertion); awake = false }
+        push()
+    }
+    /// Battery percent, or nil when plugged in.
+    private func batteryLeft() -> Int? {
+        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(), let list = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef] else { return nil }
+        for s in list {
+            guard let d = IOPSGetPowerSourceDescription(info, s)?.takeUnretainedValue() as? [String: Any], d[kIOPSPowerSourceStateKey] as? String == kIOPSBatteryPowerValue else { continue }
+            return d[kIOPSCurrentCapacityKey] as? Int
+        }
+        return nil
+    }
+
+    // MARK: Focus timer
+    private var focusLen = 25, focusLeft = 1500, focusEnd: Date?, ticks = 0
+    private func startFocus() { if focusLeft <= 0 { focusLeft = focusLen * 60 }; focusEnd = Date().addingTimeInterval(Double(focusLeft)); push() }
+    private func pauseFocus() { if let e = focusEnd { focusLeft = max(1, Int(e.timeIntervalSinceNow.rounded(.up))); focusEnd = nil; push() } }
+    @objc private func willSleep() { pauseFocus() }   // time asleep isn't time studied
+    func tick() {
+        ticks += 1
+        if let e = focusEnd, e.timeIntervalSinceNow <= 0 { finishFocus() }
+        if awake, ticks % 30 == 0, let b = batteryLeft(), b < 20 { setAwake(false); js("flash", "Caffeinate off", "battery \(b)%") }
+    }
+    func finishFocus() {
+        focusEnd = nil; focusLeft = focusLen * 60
+        var d = store.today; d.studied = true; d.studyMinutes = (d.studyMinutes ?? 0) + focusLen; store.today = d
+        js("flash", "Study done", "\(focusLen) min")
+        if !testing { NSSound(named: "Glass")?.play() }
+        changed()
+    }
+
+    // MARK: Shortcut (Control + Option + A)
+    private func registerHotKey() {
+        var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)), ref: EventHotKeyRef?
+        InstallEventHandler(GetApplicationEventTarget(), { _, _, me in
+            Unmanaged<Notch>.fromOpaque(me!).takeUnretainedValue().shortcut(); return noErr
+        }, 1, &type, Unmanaged.passUnretained(self).toOpaque(), nil)
+        let r = RegisterEventHotKey(UInt32(kVK_ANSI_A), UInt32(controlKey | optionKey), EventHotKeyID(signature: 0x4E544348, id: 1), GetApplicationEventTarget(), 0, &ref)
+        if r != noErr { NSLog("DeskWidgets: shortcut unavailable (\(r))") }
+    }
+    private func shortcut() {
+        store.today.applied += 1; changed()
+        js("flash", "Logged", "\(store.today.applied) today")
+        // Save the job too, but only from a page that is clearly a job post and only once you've allowed Chrome.
+        guard chromeAllowed, NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.google.Chrome" else { return }
+        chromeTab { [weak self] status, title, url in
+            guard let self, status == "ok", parseJob(title: title, url: url).sure else { return }
+            self.showJob(title: title, url: url)
+            self.log(company: self.jobCompany, role: self.jobRole, url: url, count: false)
+            self.js("flash", "Logged \(self.jobCompany)", "\(self.store.today.applied) today"); self.push()
+        }
+    }
+
+    // MARK: Music
+    private var song: [String: Any]?, artwork = "", helper: Process?, buffer = Data(), lastLine = Data(), failures = 0
+    private static var script: String { Bundle.main.path(forResource: "media", ofType: "js")! }
+    private func startMedia() {
+        let p = Process(), pipe = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript"); p.arguments = ["-l", "JavaScript", Notch.script]
+        p.standardOutput = pipe; p.standardError = FileHandle.nullDevice; p.standardInput = FileHandle.nullDevice
+        pipe.fileHandleForReading.readabilityHandler = { [weak self] h in
+            let d = h.availableData
+            if d.isEmpty { h.readabilityHandler = nil; return }
+            DispatchQueue.main.async { self?.received(d) }
+        }
+        p.terminationHandler = { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.song = nil; self.lastLine = Data(); self.buffer = Data(); self.push(); self.failures += 1
+                if self.failures <= 5 { DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self.startMedia() } }
+            }
+        }
+        do { try p.run(); helper = p } catch { NSLog("DeskWidgets: music unavailable: \(error)") }
+    }
+    func stopMedia() { helper?.terminationHandler = nil; helper?.terminate() }
+    private func received(_ d: Data) {
+        buffer.append(d)
+        while let i = buffer.firstIndex(of: 10) {
+            let line = Data(buffer[buffer.startIndex..<i]); buffer = Data(buffer[(i + 1)...])
+            guard line != lastLine else { continue }
+            lastLine = line
+            var o = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any]
+            if let a = o?.removeValue(forKey: "art") as? String { artwork = a; sendArt() }
+            if let t = o?["t"] as? String, t.isEmpty { o = nil }
+            song = o; push()
+        }
+    }
+    private func sendArt() { js("art", artwork) }
+    private func media(_ cmd: String, _ pos: Double?) {
+        guard !testing || testMusic, ["toggle", "next", "prev", "seek"].contains(cmd) else { return }
+        let args = ["-l", "JavaScript", Notch.script, cmd] + (pos.map { [String($0)] } ?? [])
+        DispatchQueue.global().async { _ = Notch.run(args) }
+    }
+    private static func run(_ args: [String]) -> (String, String) {
+        let p = Process(), o = Pipe(), e = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript"); p.arguments = args
+        p.standardOutput = o; p.standardError = e; p.standardInput = FileHandle.nullDevice
+        do { try p.run() } catch { return ("", "\(error)") }
+        let out = o.fileHandleForReading.readDataToEndOfFile(), err = e.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return (String(decoding: out, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines), String(decoding: err, as: UTF8.self))
+    }
+}
+
+final class NotchPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    // Without a menu bar of its own, the app has to handle copy and paste itself.
+    override func performKeyEquivalent(with e: NSEvent) -> Bool {
+        if e.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command, let k = e.charactersIgnoringModifiers {
+            let a: Selector? = ["v": #selector(NSText.paste(_:)), "c": #selector(NSText.copy(_:)), "x": #selector(NSText.cut(_:)), "a": #selector(NSText.selectAll(_:))][k]
+            if let a, NSApp.sendAction(a, to: nil, from: self) { return true }
+        }
+        return super.performKeyEquivalent(with: e)
+    }
+    override func constrainFrameRect(_ r: NSRect, to s: NSScreen?) -> NSRect { r }   // allow it over the menu bar
+}
+
+final class NotchWebView: WKWebView {
+    weak var owner: Notch?
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        menu.removeAllItems()
+        for (t, s) in [("Open Applications List", #selector(Notch.menuList)), ("Edit Links", #selector(Notch.editLinks))] {
+            let i = NSMenuItem(title: t, action: s, keyEquivalent: ""); i.target = owner; menu.addItem(i)
+        }
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem(title: "Quit Desk Widgets", action: #selector(NSApplication.terminate(_:)), keyEquivalent: ""))
+    }
+}

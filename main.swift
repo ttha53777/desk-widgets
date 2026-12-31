@@ -11,15 +11,15 @@ let timeShift = ProcessInfo.processInfo.environment["DESKWIDGETS_NOW"].flatMap(D
 func now() -> Date { Date().addingTimeInterval(timeShift) }
 
 // MARK: State
-struct Day: Codable { var applied = 0; var studied = false; var contributions: Int? }
+struct Day: Codable { var applied = 0; var studied = false; var contributions: Int?; var studyMinutes: Int? }
 
 final class Store {
-    let file: URL
+    let file: URL, dir: URL
     private(set) var days: [String: Day] = [:]
 
     init() {
         let env = ProcessInfo.processInfo.environment["DESKWIDGETS_DATA"]
-        let dir = env.map { URL(fileURLWithPath: $0) }
+        dir = env.map { URL(fileURLWithPath: $0) }
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("DeskWidgets")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         file = dir.appendingPathComponent("history.json")
@@ -116,7 +116,7 @@ final class DeskWebView: WKWebView {
 final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate {
     let store = Store(), contributions = Contributions()
     var panel: DeskPanel!, web: DeskWebView!, loaded = false
-    var clockPanel: DeskPanel!, clock: DeskWebView!
+    var clockPanel: DeskPanel!, clock: DeskWebView!, notch: Notch!
     let snapshot: [String]? = CommandLine.arguments.firstIndex(of: "--snapshot").map { Array(CommandLine.arguments[($0 + 1)...]) }
 
     var awake: NSObjectProtocol?
@@ -130,6 +130,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
         (clockPanel, clock) = makePanel(part: "clock")
         clockPanel.ignoresMouseEvents = true   // the clock is just print on the wallpaper
         place()
+        notch = Notch(store: store, testing: snapshot != nil) { [weak self] in self?.push() }
         let html = Bundle.main.url(forResource: "widgets", withExtension: "html")!
         for (p, w) in [(panel!, web!), (clockPanel!, clock!)] {
             p.orderFrontRegardless()
@@ -143,6 +144,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
         RunLoop.main.add(t, forMode: .common)
         if snapshot == nil { refreshContributions(force: true) }
     }
+    func applicationWillTerminate(_ n: Notification) { notch?.stopMedia() }
     @objc func woke() { push(); refreshContributions(force: true) }
 
     func makePanel(part: String) -> (DeskPanel, DeskWebView) {
@@ -194,6 +196,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
         }
     }
     func push() {
+        notch?.push()
         if snapshot == nil { clock.evaluateJavaScript("tick()") }
         guard loaded else { return }
         let d = store.today, cal = Calendar.current, start = Store.start()
@@ -207,19 +210,20 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
         web.evaluateJavaScript("update({applied:\(d.applied),contributions:\(store.contributions),study:\(d.studied),hours:\(hours),timeText:'\(text)',minText:'\(extra)',label:'\(now() < open ? "today" : "left")',night:\(mins == 0)})")
     }
 
-    // Test hook: --snapshot out.png [javascript for the tiles] [javascript for the clock]
+    // Test hook: --snapshot out.png [javascript for the tiles] [for the clock] [for the notch]
     var snapped = false
     func takeSnapshot(_ a: [String]) {
         web.evaluateJavaScript((a.count > 1 ? a[1] : "") + ";0") { _, e in
             if let e { print("js error:", e) }
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                 self.save(self.web, a[0]) {
-                    self.save(self.clock, a[0] + ".clock.png") {
+                    self.save(self.clock, a[0] + ".clock.png") { self.save(self.notch.web, a[0] + ".notch.png") {
                         print("today", self.store.today, "contributions", self.store.contributions, self.panel.frame, self.clockPanel.frame); exit(0)
-                    }
+                    } }
                 }
             }
         }
+        if a.count > 3 { notch.web.evaluateJavaScript(a[3]) { r, e in print("notch js:", r ?? "nil", e.map { "\($0)" } ?? "") } }
         if a.count > 2 { clock.evaluateJavaScript(a[2]) { r, e in print("clock js:", r ?? "nil", e.map { "\($0)" } ?? "") } }
     }
     func save(_ w: WKWebView, _ path: String, then: @escaping () -> Void) {
@@ -231,6 +235,9 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
         }
     }
 }
+
+// Test hook: --parse <title> <url>
+if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--parse" { print(parseJob(title: CommandLine.arguments[2], url: CommandLine.arguments[3])); exit(0) }
 
 let id = Bundle.main.bundleIdentifier ?? "", me = ProcessInfo.processInfo.processIdentifier
 if !CommandLine.arguments.contains("--snapshot"), NSRunningApplication.runningApplications(withBundleIdentifier: id).contains(where: { $0.processIdentifier != me }) { exit(0) }

@@ -1,11 +1,11 @@
 #!/bin/zsh
-# Builds the app into ~/Applications. Run ./build.sh after changing main.swift or widgets.html.
+# Builds the app into ~/Applications. Run ./build.sh after changing any of the files here.
 set -e
 cd "${0:A:h}"
 A="$HOME/Applications/Desk Widgets.app"
 mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources"
-swiftc -O main.swift -o "$A/Contents/MacOS/DeskWidgets"
-cp widgets.html "$A/Contents/Resources/"
+swiftc -O main.swift notch.swift -o "$A/Contents/MacOS/DeskWidgets"
+cp widgets.html notch.html media.js "$A/Contents/Resources/"
 cat > "$A/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -17,6 +17,7 @@ cat > "$A/Contents/Info.plist" <<P
 <key>CFBundleShortVersionString</key><string>1.0</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>
+<key>NSAppleEventsUsageDescription</key><string>Reads the title of your open Chrome tab so you can log the job you are applying to.</string>
 </dict></plist>
 P
 codesign --force -s - "$A"
