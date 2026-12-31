@@ -5,15 +5,15 @@ I wanna be more productive, so I made some widgets that sit on my Mac desktop an
 <img src="screenshot.png" width="360" alt="The four widgets">
 
 - **applied**: internships I applied to today. Click to add one.
-- **commits**: my commits today, from my laptop and GitHub
+- **contributions**: my GitHub contributions today
 - **study**: click it when I've studied
 - **hours left**: how much of the day I have left
 
-Everything resets at 4 AM because I stay up late.
+Everything resets at 4 AM because I stay up late, except contributions, which follow GitHub and reset at midnight.
 
 ## Run it
 
-You need a Mac with Xcode Command Line Tools. Sign in to the `gh` CLI if you want GitHub commits counted too.
+You need a Mac with Xcode Command Line Tools. Sign in to the `gh` CLI so it can see your contributions.
 
 ```
 ./build.sh

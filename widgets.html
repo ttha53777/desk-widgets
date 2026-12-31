@@ -27,7 +27,7 @@ html,body{height:100%;background:transparent;overflow:hidden;-webkit-user-select
 <main style="height:100%"><svg class="set" viewBox="40 48 440 650"></svg></main>
 <script>
 // state is sent by the app through update()
-let applied=0,commits=0,study=false,hours=0,timeText="",fresh=-1;
+let applied=0,contributions=0,study=false,hours=0,timeText="",fresh=-1;
 const star=(R,r)=>[...Array(10)].map((_,i)=>{const a=-Math.PI/2+i*Math.PI/5,q=i%2?r:R;return(i?'L':'M')+(Math.cos(a)*q).toFixed(1)+' '+(Math.sin(a)*q).toFixed(1)}).join('')+'Z';
 const tilt=[-8,6,-4,9,-6];
 const tile=(x,y,med,bg,body)=>{const w=med?380:180;return `<g transform="translate(${x} ${y})"><rect width="${w}" height="180" rx="40" fill="${bg}" filter="url(#lift)"/><g clip-path="url(#${med?'md':'sm'})">${body}</g></g>`};
@@ -43,10 +43,10 @@ function stars(){let o='<rect width="380" height="180" fill="url(#denim)" filter
  (applied?`<g class="hit" data-less role="button" tabindex="0" aria-label="Remove one application" transform="translate(332 138)"><circle class="ring" r="17" fill="#2a4a6e"/><path d="M-6 0H6" stroke="#f4f0e3" stroke-width="3" stroke-linecap="round"/></g>`:'');
  return tile(70,78,1,'#3d6896',o)}
 // close crop of a pool ball
-function ball(){const goal=commits>=10,z=!commits;return tile(70,278,0,goal?'#f0a12c':'#24212e',
+function ball(){const goal=contributions>=10,z=!contributions;return tile(70,278,0,goal?'#f0a12c':'#24212e',
  (goal?'<path d="M-10 -10H200V22L-10 52ZM-10 190V142L200 112V190Z" fill="#ece4d3"/>':'<rect width="180" height="180" fill="url(#sheen)" filter="url(#stip)" opacity=".34"/>')+
  (z?'<circle cx="90" cy="72" r="50" fill="none" stroke="#f4f0e3" stroke-width="2.8" stroke-dasharray="8 7" stroke-linecap="round"/>':'<circle cx="90" cy="72" r="51" fill="#f4f0e3"/>')+
- `<g transform="translate(90 72) rotate(-9)"><text class="lab big ${z?'cr':''}" text-anchor="middle" y="22" style="${commits>99?'font-size:46px':''}">${commits}</text></g><text class="lab ${goal?'':'cr'}" x="24" y="156">${commits===1?'commit':'commits'}</text>`)}
+ `<g transform="translate(90 72) rotate(-9)"><text class="lab big ${z?'cr':''}" text-anchor="middle" y="22" style="${contributions>99?'font-size:46px':''}">${contributions}</text></g><text class="lab ${goal?'':'cr'}" x="24" y="156" style="font-size:22px">${contributions===1?'contribution':'contributions'}</text>`)}
 // two-colour space print
 function planet(){const B='M-72 0A72 17 0 0 1 72 0',F='M-72 0A72 17 0 0 0 72 0',dots=[[24,30],[152,26],[30,104],[158,112],[128,140],[60,20],[164,66],[16,68]].map(([x,y],i)=>`<circle cx="${x}" cy="${y}" r="${i%3?1.6:2.6}" fill="#e6dccb"/>`).join('');
  return tile(270,278,0,'#43386b',`<g class="hit" data-study role="button" tabindex="0" aria-pressed="${study}" aria-label="Study, ${study?'done':'to do'}">${ring(180)}${dots}<g transform="translate(90 72) rotate(20)">`+
@@ -64,7 +64,7 @@ function act(t){const g=t.closest?.('.hit');if(!g)return;
 let last='';
 function update(n){const j=JSON.stringify(n);if(j===last)return;
  if(last&&n.applied===applied+1&&applied<15)fresh=applied%5;else if(last&&n.study&&!study)fresh=9;
- last=j;({applied,commits,study,hours,timeText}=n);
+ last=j;({applied,contributions,study,hours,timeText}=n);
  const f=document.activeElement,k=f?.dataset&&['more','less','study'].find(x=>x in f.dataset),key=f?.matches?.(':focus-visible');
  draw();if(k&&key)(document.querySelector(`[data-${k}]`)||document.querySelector('[data-more]')).focus()}
 document.addEventListener('click',e=>act(e.target));document.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.closest?.('.hit')){e.preventDefault();act(e.target)}});
