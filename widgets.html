@@ -5,6 +5,8 @@ html,body{height:100%;background:transparent;overflow:hidden;-webkit-user-select
 .set{display:block;width:100%;height:100%}
 #clock{position:relative;height:100%}
 #clock svg{position:absolute;inset:0;width:100%;height:100%;will-change:transform}
+#clock #back{z-index:0}#clock #face{z-index:2}#clock #front{z-index:3}
+#moon{position:absolute;left:-17px;top:-17px;width:34px;height:34px;border-radius:50%;background:#24212e;border:5px solid #e3e4de;will-change:transform}
 .t{font-family:Label,"Arial Narrow",Impact,sans-serif;font-size:236px;font-synthesis:none}
 @font-face{font-family:Label;src:local("HelveticaNeue-CondensedBlack")}
 .lab{font-synthesis:none;font-family:Label,"Helvetica Neue Condensed Black","Arial Narrow",Impact,sans-serif;font-weight:900;font-size:27px;fill:#2a2440;letter-spacing:-.2px}
@@ -85,14 +87,16 @@ function drawTime(now){const h=now.getHours()%12||12,m=String(now.getMinutes()).
  if(key===shown)return;shown=key;const f=$('face');f.innerHTML='<text class="t"></text>';const probe=f.firstChild;let x=48,o='';
  for(const c of h+':'+m){if(c===':'){x+=8;o+=`<circle cx="${x+17}" cy="164" r="17"/><circle cx="${x+17}" cy="240" r="17"/>`;x+=46;continue}
   probe.textContent=c;o+=`<text class="t" x="${x}" y="276">${c}</text>`;x+=probe.getComputedTextLength()+2}
- const w=x-50,rx=ringW=w/2+30,g=`<g transform="translate(${48+w/2} 194) rotate(7)" fill="none">`,arc=s=>`M${-rx} 0A${rx} 34 0 0 ${s} ${rx} 0`,moon='<g class="moon"><circle r="17" fill="#e3e4de"/><circle r="12" fill="#24212e"/></g>';
+ const w=x-50,rx=ringW=w/2+30,g=`<g transform="translate(${48+w/2} 194) rotate(7)" fill="none">`,arc=s=>`M${-rx} 0A${rx} 34 0 0 ${s} ${rx} 0`;
  f.innerHTML=`<g fill="#2f2750">${o}</g><g fill="url(#wear)" filter="url(#stip)">${o}</g><text class="lab" x="50" y="336" style="font-size:36px">${date}</text>`;
- $('back').innerHTML=g+`<path d="${arc(1)}" stroke="#f0a12c" stroke-width="11" stroke-linecap="round"/>${moon}</g>`;
- $('front').innerHTML=g+`<path d="${arc(0)}" stroke="#e3e4de" stroke-width="24"/><path d="${arc(0)}" stroke="#f0a12c" stroke-width="11" stroke-linecap="round"/>${moon}</g>`}
+ $('back').innerHTML=g+`<path d="${arc(1)}" stroke="#f0a12c" stroke-width="11" stroke-linecap="round"/></g>`;
+ $('front').innerHTML=g+`<path d="${arc(0)}" stroke="#e3e4de" stroke-width="24"/><path d="${arc(0)}" stroke="#f0a12c" stroke-width="11" stroke-linecap="round"/></g>`}
+// the moon is its own small layer, so moving it doesn't redraw the clock
+const moon=document.createElement('div');moon.id='moon';
 function tick(at){const now=at?new Date(at):new Date();drawTime(now);
- const a=now.getSeconds()/60*2*Math.PI-Math.PI/2,y=Math.sin(a)*34,t=`translate(${Math.cos(a)*ringW} ${y})`;
- for(const[id,on]of[['back',y<0],['front',y>=0]]){const m=$(id).querySelector('.moon');m.setAttribute('transform',t);m.style.display=on?'':'none'}}
-if(window.part==='clock'){document.querySelector('.set').remove();
+ const a=now.getSeconds()/60*2*Math.PI-Math.PI/2,x=Math.cos(a)*ringW,y=Math.sin(a)*34,r=7*Math.PI/180,k=$('clock').clientWidth/680;
+ moon.style.transform=`translate(${(18+ringW+x*Math.cos(r)-y*Math.sin(r))*k}px,${(154+x*Math.sin(r)+y*Math.cos(r))*k}px) scale(${k})`;moon.style.zIndex=y<0?1:4}
+if(window.part==='clock'){document.querySelector('.set').remove();$('clock').append(moon);
  document.fonts.load('200px Label').catch(()=>{}).finally(()=>{shown='';tick();if(!window.still)setInterval(()=>tick(),1000);document.addEventListener('visibilitychange',()=>tick())})}
 else $('clock').remove();
 </script></html>

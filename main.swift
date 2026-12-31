@@ -241,6 +241,7 @@ if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--parse" { pri
 
 let id = Bundle.main.bundleIdentifier ?? "", me = ProcessInfo.processInfo.processIdentifier
 if !CommandLine.arguments.contains("--snapshot"), NSRunningApplication.runningApplications(withBundleIdentifier: id).contains(where: { $0.processIdentifier != me }) { exit(0) }
+signal(SIGPIPE, SIG_IGN)   // the music helper closing early should not take the app with it
 let app = NSApplication.shared, delegate = App()
 app.setActivationPolicy(.accessory)
 app.delegate = delegate

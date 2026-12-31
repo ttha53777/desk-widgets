@@ -55,7 +55,10 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     let panel: NotchPanel, web: NotchWebView
     let testing: Bool, testMusic = ProcessInfo.processInfo.environment["DESKWIDGETS_MUSIC"] != nil
     private var loaded = false, open = false, editing = false, tab = "home"
-    private var monitors: [Any] = [], hoverTimer: Timer?, pendingOpen: DispatchWorkItem?
+    private var hoverTimer: Timer?, pendingOpen: DispatchWorkItem?, outside = 0
+    private let trigger = TriggerPanel(contentRect: NSRect(x: 0, y: 0, width: 240, height: 32), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    private let mask = CAShapeLayer()
+    private var shape = "idle"
 
     init(store: Store, testing: Bool, changed: @escaping () -> Void) {
         self.store = store; self.changed = changed; self.testing = testing
@@ -71,25 +74,37 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
         panel.ignoresMouseEvents = true
-        panel.contentView = web
+        // The page only draws what's inside. The black shape is a layer mask, so the graphics system animates it on its own.
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 660, height: 232))
+        box.wantsLayer = true; box.layer?.backgroundColor = .black
+        web.frame = box.bounds; web.autoresizingMask = [.width, .height]; box.addSubview(web)
+        mask.frame = box.bounds; mask.path = Notch.path("idle"); box.layer?.mask = mask
+        panel.contentView = box
+        trigger.level = NSWindow.Level(rawValue: panel.level.rawValue + 1); trigger.collectionBehavior = panel.collectionBehavior
+        trigger.onEnter = { [weak self] in self?.hoverStarted() }
+        trigger.onExit = { [weak self] in self?.pendingOpen?.cancel() }
+        trigger.onClick = { [weak self] in self?.pendingOpen?.cancel(); self?.setOpen(true) }
         loadApplications(); loadLinks()
         place()
-        if !testing { panel.orderFrontRegardless() }
+        if !testing { panel.orderFrontRegardless(); trigger.orderFrontRegardless() }
         let html = Bundle.main.url(forResource: "notch", withExtension: "html")!
         web.loadFileURL(html, allowingReadAccessTo: html.deletingLastPathComponent())
         if testMusic { startMedia() }
         guard !testing else { return }
         NotificationCenter.default.addObserver(self, selector: #selector(place), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(willSleep), name: NSWorkspace.willSleepNotification, object: nil)
-        watchMouse(); registerHotKey(); startMedia()
-        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
-        RunLoop.main.add(t, forMode: .common)
+        for (n, asleep) in [(NSWorkspace.screensDidSleepNotification, true), (NSWorkspace.screensDidWakeNotification, false)] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in self?.screenAsleep = asleep; self?.poll() }
+        }
+        registerHotKey(); startMedia()
     }
     @objc func place() {
         guard let f = NSScreen.screens.first?.frame else { return }
         panel.setFrame(NSRect(x: f.midX - 330, y: f.maxY - 232, width: 660, height: 232), display: true)
+        trigger.setFrame(NSRect(x: f.midX - 120, y: f.maxY - 32, width: 240, height: 32), display: true)
+        mask.contentsScale = NSScreen.screens.first?.backingScaleFactor ?? 2
     }
-    func webView(_ w: WKWebView, didFinish n: WKNavigation!) { loaded = true; push(); sendArt() }
+    func webView(_ w: WKWebView, didFinish n: WKNavigation!) { loaded = true; push(force: true); sendArt() }
     func webViewWebContentProcessDidTerminate(_ w: WKWebView) { loaded = false; w.reload() }
 
     // MARK: Sending state to the page
@@ -97,51 +112,76 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         guard loaded, let d = try? JSONSerialization.data(withJSONObject: args), let s = String(data: d, encoding: .utf8) else { return }
         web.evaluateJavaScript("\(fn)(...\(s));0")
     }
-    func push() {
+    private var lastState: NSDictionary?
+    func push(force: Bool = false) {
+        guard loaded else { return }
         let d = store.today
-        js("state", ["applied": d.applied, "minutes": d.studyMinutes ?? 0, "awake": awake,
+        let state = ["applied": d.applied, "minutes": d.studyMinutes ?? 0, "awake": awake,
                      "job": ["key": jobKey, "status": jobStatus, "company": jobCompany, "role": jobRole, "dup": duplicate(), "logged": loggedID != nil],
                      "focus": ["len": focusLen, "left": focusLeft, "end": focusEnd.map { $0.timeIntervalSince1970 * 1000 } ?? 0],
-                     "song": song ?? NSNull(), "links": links.mapValues { !$0.isEmpty }] as [String: Any])
+                     "song": song ?? NSNull(), "links": links.mapValues { !$0.isEmpty }] as [String: Any]
+        guard force || lastState?.isEqual(to: state) != true else { return }
+        lastState = state as NSDictionary
+        js("state", state)
     }
 
     // MARK: Opening and closing
-    private func watchMouse() {
-        let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged]
-        if let m = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] _ in self?.hover() }) { monitors.append(m) }
-        if let m = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] e in self?.hover(); return e }) { monitors.append(m) }
+    /// The notch outline, with the small curves where it meets the top of the screen. Every shape has the same parts, so any two can blend.
+    static func path(_ name: String) -> CGPath {
+        let (w, h, r): (CGFloat, CGFloat, CGFloat) = ["play": (236, 32, 13), "focus": (236, 32, 13), "logged": (290, 32, 13), "peek": (330, 76, 24), "open": (624, 214, 36)][name] ?? (228, 32, 13)
+        let l = 330 - w / 2, m = 330 + w / 2, t: CGFloat = 232, b = t - h, e: CGFloat = 9, k: CGFloat = 0.4477, p = CGMutablePath()
+        p.move(to: CGPoint(x: l - e, y: t))
+        p.addCurve(to: CGPoint(x: l, y: t - e), control1: CGPoint(x: l - e * k, y: t), control2: CGPoint(x: l, y: t - e * k))
+        p.addLine(to: CGPoint(x: l, y: b + r))
+        p.addCurve(to: CGPoint(x: l + r, y: b), control1: CGPoint(x: l, y: b + r * k), control2: CGPoint(x: l + r * k, y: b))
+        p.addLine(to: CGPoint(x: m - r, y: b))
+        p.addCurve(to: CGPoint(x: m, y: b + r), control1: CGPoint(x: m - r * k, y: b), control2: CGPoint(x: m, y: b + r * k))
+        p.addLine(to: CGPoint(x: m, y: t - e))
+        p.addCurve(to: CGPoint(x: m + e, y: t), control1: CGPoint(x: m, y: t - e * k), control2: CGPoint(x: m + e * k, y: t))
+        p.closeSubpath()
+        return p
     }
-    private func hover() {
+    private func setShape(_ name: String) {
+        guard name != shape else { return }
+        shape = name
+        let new = Notch.path(name), a = CASpringAnimation(keyPath: "path")
+        a.fromValue = mask.presentation()?.path ?? mask.path   // start from wherever it is, so reversing halfway stays smooth
+        a.toValue = new; a.mass = 1; a.stiffness = 560; a.damping = name == "open" ? 41 : 47; a.duration = a.settlingDuration
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        mask.path = new
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { mask.add(a, forKey: "shape") }
+        CATransaction.commit()
+    }
+    private func hoverStarted() {
+        pendingOpen?.cancel()
+        // A short pause, so passing through on the way to a menu doesn't open it.
+        let w = DispatchWorkItem { [weak self] in self?.setOpen(true) }
+        pendingOpen = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: w)
+    }
+    private func checkMouse() {
         let p = NSEvent.mouseLocation, f = panel.frame
-        func inside(_ w: CGFloat, _ h: CGFloat) -> Bool { abs(p.x - f.midX) <= w / 2 && p.y >= f.maxY - h && p.y <= f.maxY + 1 }
-        if open {
-            if !inside(640, 222), !editing, NSEvent.pressedMouseButtons == 0 { setOpen(false) }
-        } else if panel.isVisible, panel.isOnActiveSpace, inside(236, 32) {
-            guard pendingOpen == nil else { return }
-            // A short pause, so passing through on the way to a menu doesn't open it.
-            let w = DispatchWorkItem { [weak self] in
-                guard let self else { return }
-                self.pendingOpen = nil; self.setOpen(true)
-            }
-            pendingOpen = w
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: w)
-        } else { pendingOpen?.cancel(); pendingOpen = nil }
+        let inside = abs(p.x - f.midX) <= 320 && p.y >= f.maxY - 222 && p.y <= f.maxY + 1
+        outside = inside || editing || NSEvent.pressedMouseButtons != 0 ? 0 : outside + 1
+        if outside >= 2 { setOpen(false) }
     }
     func setOpen(_ o: Bool) {
         guard o != open else { return }
-        open = o; panel.ignoresMouseEvents = !o
+        open = o; panel.ignoresMouseEvents = !o; trigger.ignoresMouseEvents = o; outside = 0
+        if o { setShape("open") }
         js("setOpen", o)
         hoverTimer?.invalidate(); hoverTimer = nil
         if o {
-            let t = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in self?.hover() }
+            let t = Timer(timeInterval: 0.08, repeats: true) { [weak self] _ in self?.checkMouse() }
             RunLoop.main.add(t, forMode: .common); hoverTimer = t
+            poll()
             if tab == "apply" { readJob() }
         } else {
             editing = false
             if panel.isKeyWindow {   // hand the keyboard back to the app you were in
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
                     guard let self, !self.open else { return }
-                    self.panel.orderOut(nil); self.panel.orderFrontRegardless()
+                    self.panel.orderOut(nil); self.panel.orderFrontRegardless(); self.trigger.orderFrontRegardless()
                 }
             }
         }
@@ -152,6 +192,7 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         guard let b = m.body as? [String: Any], let a = b["a"] as? String else { return }
         let v = b["v"] as? String ?? ""
         switch a {
+        case "shape": if (v == "open") == open { setShape(v) }
         case "tab": tab = v; if v == "apply" { readJob() }
         case "more": store.today.applied += 1; changed()
         case "awake": setAwake(!awake)
@@ -163,9 +204,9 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         case "log": log(company: b["co"] as? String ?? "", role: b["role"] as? String ?? "", url: jobURL, count: true); changed()
         case "undo": undo()
         case "list": openList()
-        case "len": if let n = b["v"] as? Int, [15, 25, 50].contains(n) { focusLen = n; focusLeft = n * 60; focusEnd = nil; push() }
+        case "len": if let n = b["v"] as? Int, [15, 25, 50].contains(n) { focusLen = n; focusLeft = n * 60; focusEnd = nil; updateTicker(); push() }
         case "focus": focusEnd == nil ? startFocus() : pauseFocus()
-        case "reset": focusLeft = focusLen * 60; focusEnd = nil; push()
+        case "reset": focusLeft = focusLen * 60; focusEnd = nil; updateTicker(); push()
         case "media": media(v, (b["p"] as? NSNumber)?.doubleValue)
         case "edit": editing = b["v"] as? Bool ?? false; if editing { panel.makeKey() }
         case "finish" where testing: finishFocus()
@@ -267,7 +308,7 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         guard on != awake else { return }
         if on { awake = IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleDisplaySleep as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn), "Desk Widgets Caffeinate" as CFString, &assertion) == kIOReturnSuccess }
         else { IOPMAssertionRelease(assertion); awake = false }
-        push()
+        updateTicker(); push()
     }
     /// Battery percent, or nil when plugged in.
     private func batteryLeft() -> Int? {
@@ -281,16 +322,24 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 
     // MARK: Focus timer
     private var focusLen = 25, focusLeft = 1500, focusEnd: Date?, ticks = 0
-    private func startFocus() { if focusLeft <= 0 { focusLeft = focusLen * 60 }; focusEnd = Date().addingTimeInterval(Double(focusLeft)); push() }
-    private func pauseFocus() { if let e = focusEnd { focusLeft = max(1, Int(e.timeIntervalSinceNow.rounded(.up))); focusEnd = nil; push() } }
+    private func startFocus() { if focusLeft <= 0 { focusLeft = focusLen * 60 }; focusEnd = Date().addingTimeInterval(Double(focusLeft)); updateTicker(); push() }
+    private func pauseFocus() { if let e = focusEnd { focusLeft = max(1, Int(e.timeIntervalSinceNow.rounded(.up))); focusEnd = nil; updateTicker(); push() } }
     @objc private func willSleep() { pauseFocus() }   // time asleep isn't time studied
+    private var ticker: Timer?
+    private func updateTicker() {
+        let needed = focusEnd != nil || awake
+        if needed, ticker == nil, !testing {
+            let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+            t.tolerance = 0.1; RunLoop.main.add(t, forMode: .common); ticker = t
+        } else if !needed { ticker?.invalidate(); ticker = nil }
+    }
     func tick() {
         ticks += 1
         if let e = focusEnd, e.timeIntervalSinceNow <= 0 { finishFocus() }
         if awake, ticks % 30 == 0, let b = batteryLeft(), b < 20 { setAwake(false); js("flash", "Caffeinate off", "battery \(b)%") }
     }
     func finishFocus() {
-        focusEnd = nil; focusLeft = focusLen * 60
+        focusEnd = nil; focusLeft = focusLen * 60; updateTicker()
         var d = store.today; d.studied = true; d.studyMinutes = (d.studyMinutes ?? 0) + focusLen; store.today = d
         js("flash", "Study done", "\(focusLen) min")
         if !testing { NSSound(named: "Glass")?.play() }
@@ -321,24 +370,35 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 
     // MARK: Music
     private var song: [String: Any]?, artwork = "", helper: Process?, buffer = Data(), lastLine = Data(), failures = 0
+    private var toHelper: FileHandle?, nextPoll: Timer?, screenAsleep = false
     private static var script: String { Bundle.main.path(forResource: "media", ofType: "js")! }
     private func startMedia() {
-        let p = Process(), pipe = Pipe()
+        let p = Process(), pipe = Pipe(), input = Pipe()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript"); p.arguments = ["-l", "JavaScript", Notch.script]
-        p.standardOutput = pipe; p.standardError = FileHandle.nullDevice; p.standardInput = FileHandle.nullDevice
+        p.standardOutput = pipe; p.standardError = FileHandle.nullDevice; p.standardInput = input
         pipe.fileHandleForReading.readabilityHandler = { [weak self] h in
             let d = h.availableData
             if d.isEmpty { h.readabilityHandler = nil; return }
             DispatchQueue.main.async { self?.received(d) }
         }
-        p.terminationHandler = { [weak self] _ in
+        p.terminationHandler = { [weak self] p in
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.song = nil; self.lastLine = Data(); self.buffer = Data(); self.push(); self.failures += 1
+                if p.terminationStatus == 0 { self.toHelper = nil; self.buffer = Data(); self.startMedia(); return }   // its normal hourly restart
+                self.toHelper = nil; self.song = nil; self.lastLine = Data(); self.buffer = Data(); self.push(); self.failures += 1
                 if self.failures <= 5 { DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self.startMedia() } }
             }
         }
-        do { try p.run(); helper = p } catch { NSLog("DeskWidgets: music unavailable: \(error)") }
+        do { try p.run(); helper = p; toHelper = input.fileHandleForWriting; poll() } catch { NSLog("DeskWidgets: music unavailable: \(error)") }
+    }
+    private func tell(_ line: String) { try? toHelper?.write(contentsOf: Data((line + "\n").utf8)) }
+    /// Asks what's playing, then again in a second, or in two when nothing is happening.
+    private func poll() {
+        nextPoll?.invalidate(); nextPoll = nil
+        guard toHelper != nil, !screenAsleep else { return }
+        tell("poll")
+        let t = Timer(timeInterval: open || (song?["r"] as? Double ?? 0) > 0 ? 1 : 2, repeats: false) { [weak self] _ in self?.poll() }
+        t.tolerance = 0.2; RunLoop.main.add(t, forMode: .common); nextPoll = t
     }
     func stopMedia() { helper?.terminationHandler = nil; helper?.terminate() }
     private func received(_ d: Data) {
@@ -356,8 +416,10 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     private func sendArt() { js("art", artwork) }
     private func media(_ cmd: String, _ pos: Double?) {
         guard !testing || testMusic, ["toggle", "next", "prev", "seek"].contains(cmd) else { return }
-        let args = ["-l", "JavaScript", Notch.script, cmd] + (pos.map { [String($0)] } ?? [])
-        DispatchQueue.global().async { _ = Notch.run(args) }
+        tell(cmd + (pos.map { " \($0)" } ?? ""))
+        // The page already shows the change. Look again soon, then make sure it matches what really happened.
+        for s in [0.15, 0.4, 0.8] { DispatchQueue.main.asyncAfter(deadline: .now() + s) { [weak self] in self?.tell("poll") } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in self?.push(force: true) }
     }
     private static func run(_ args: [String]) -> (String, String) {
         let p = Process(), o = Pipe(), e = Pipe()
@@ -394,4 +456,20 @@ final class NotchWebView: WKWebView {
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit Desk Widgets", action: #selector(NSApplication.terminate(_:)), keyEquivalent: ""))
     }
+}
+
+/// An invisible strip over the closed notch. macOS tells it when the mouse arrives, so nothing has to follow the mouse around.
+final class TriggerPanel: NSPanel {
+    var onEnter = {}, onExit = {}, onClick = {}
+    override init(contentRect r: NSRect, styleMask s: NSWindow.StyleMask, backing b: NSWindow.BackingStoreType, defer d: Bool) {
+        super.init(contentRect: r, styleMask: s, backing: b, defer: d)
+        isOpaque = false; backgroundColor = NSColor.black.withAlphaComponent(0.02); hasShadow = false
+        hidesOnDeactivate = false; isReleasedWhenClosed = false; ignoresMouseEvents = false
+        let v = NSView(frame: r); contentView = v
+        v.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
+    }
+    override func mouseEntered(with e: NSEvent) { onEnter() }
+    override func mouseExited(with e: NSEvent) { onExit() }
+    override func mouseDown(with e: NSEvent) { onClick() }
+    override func constrainFrameRect(_ r: NSRect, to s: NSScreen?) -> NSRect { r }
 }
