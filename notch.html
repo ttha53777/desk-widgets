@@ -9,6 +9,7 @@ button,input{font:inherit;color:inherit;border:0;background:none;padding:0}butto
 .x{position:absolute;opacity:0;visibility:hidden;transition:opacity .16s}
 [data-s=idle] .idle,[data-s=focus] .study,[data-s=logged] .logged,[data-s=peek] .peek,[data-s=open] .full{opacity:1;visibility:visible;transition:opacity .2s .08s}
 .idle,.logged,.study{top:0;left:198px;width:228px;height:32px;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 15px;font-size:13px;font-weight:600;white-space:nowrap}
+.idle:has(.ir:empty){justify-content:center}.ir:empty{display:none}
 .study{left:194px;width:236px;justify-content:flex-start;gap:8px}.logged{left:167px;width:290px}.logged>span:first-child,.ir{display:flex;align-items:center;gap:6px;min-width:0}.lt{overflow:hidden;text-overflow:ellipsis}.logged svg{flex:none}
 .g{color:#a1a1a8}.ir svg{width:17px;height:17px;color:#ff9f43}
 .peek{left:213px;width:212px;top:17px}
@@ -113,7 +114,7 @@ function mode(){const music=S.song&&(playing()||Date.now()-pausedAt<20000);s=ope
 function clockTick(){const l=left(),p=l/(S.focus.len*60)*100;text('.ft',mm(l));q('.prog i').style.width=p+'%';q('.ring').setAttribute('stroke-dasharray',p+' 100');
  if(S.song&&!drag&&open){const e=elapsed(),d=S.song.d,i=q('.scrub input');i.max=d||1;i.value=e;i.disabled=!d;i.style.setProperty('--p',(d?e/d*100:0)+'%');text('.el',mm(e));text('.rm',d?'-'+mm(d-e):'live')}mode()}
 function draw(){const j=S.job;text('.c',S.applied);text('.sm',S.minutes+' min');N.classList.toggle('awake',S.awake);text('.cs',S.awake?'Mac stays awake':'Mac can sleep');all('.cup',e=>e.setAttribute('aria-pressed',S.awake));
- html(q('.ir'),S.awake?CUP+'Awake':`${+S.minutes} min <span class="g">studied</span>`);
+ html(q('.ir'),S.awake?CUP+'Awake':'');
  N.classList.toggle('nosong',!S.song);N.classList.toggle('off',!playing());if(S.song){text('.st',S.song.t);text('.sa',S.song.a)}const pp=q('.pp');if(pp.dataset.k!==String(!!playing())){pp.dataset.k=!!playing();pp.innerHTML=playing()?PAUSE:PLAY;pp.setAttribute('aria-label',playing()?'Pause':'Play')}
  if(j.key!==jobKey){jobKey=j.key;q('.role').value=j.role;q('.co').value=j.company}
  const co=q('.co').value.trim();text('.ico',(co[0]||'?').toUpperCase());const b=q('.logjob');text('.logjob',j.logged?'Logged':j.dup?'Log again':'Log it');b.classList.toggle('q',j.logged||!!j.dup);b.disabled=j.logged||!co;note();

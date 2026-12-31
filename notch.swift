@@ -49,6 +49,24 @@ func parseJob(title raw: String, url: String) -> (company: String, role: String,
     return (site, first, false)
 }
 
+/// Finds the open YouTube tab that matches a song and returns its video id.
+func youtubeID(song: String, tabs: [[String]]) -> String? {
+    func plain(_ s: String) -> String {
+        s.precomposedStringWithCanonicalMapping.lowercased().replacingOccurrences(of: #"^\(\d+\+?\)\s*"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\s*[-–|]\s*youtube( music)?$"#, with: "", options: .regularExpression).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+    func id(_ url: String) -> String? {
+        guard let u = URLComponents(string: url), let h = u.host?.lowercased(), h == "youtube.com" || h.hasSuffix(".youtube.com") else { return nil }
+        let p = u.path.split(separator: "/").map(String.init)
+        let v = u.path == "/watch" ? u.queryItems?.first { $0.name == "v" }?.value : p.count == 2 && ["shorts", "live"].contains(p[0]) ? p[1] : nil
+        return v.flatMap { $0.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) == nil ? nil : $0 }
+    }
+    let want = plain(song), found = tabs.compactMap { t in t.count == 2 ? id(t[1]).map { (plain(t[0]), $0) } : nil }
+    guard !want.isEmpty else { return nil }
+    // YouTube Music puts more than the song name in its tab title, so a partial match counts when nothing matches exactly.
+    return (found.first { $0.0 == want } ?? (want.count >= 4 ? found.first { $0.0.contains(want) } : nil))?.1
+}
+
 // MARK: Notch
 final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     let store: Store, changed: () -> Void
@@ -436,10 +454,50 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             guard line != lastLine else { continue }
             lastLine = line
             var o = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any]
-            if let a = o?.removeValue(forKey: "art") as? String { artwork = a; sendArt() }
+            let art = o?.removeValue(forKey: "art") as? String
             if let t = o?["t"] as? String, t.isEmpty { o = nil }
             song = o; push()
+            if let o, let art {
+                let key = "\(o["t"] ?? "")|\(o["a"] ?? "")"
+                if !art.isEmpty { artKey = key; artwork = art; sendArt() }
+                else if key != artKey { artKey = key; artwork = ""; sendArt(); findThumbnail(song: o["t"] as? String ?? "", key: key, tries: 3) }
+            }
         }
+    }
+    private var artKey = ""
+    /// Chrome often leaves out the picture. If the song is an open YouTube tab, get that video's thumbnail instead.
+    private func findThumbnail(song: String, key: String, tries: Int) {
+        guard !testing || testMusic, !song.isEmpty, !NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome").isEmpty else { return }
+        let script = """
+        const r=[];for(const w of Application('com.google.Chrome').windows()){if(w.mode()==='incognito')continue;\
+        const t=w.tabs.title(),u=w.tabs.url();u.forEach((x,i)=>{if(/^https:\\/\\/([a-z]+\\.)?youtube\\.com\\//.test(x))r.push([t[i],x])})}JSON.stringify(r)
+        """
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let (out, err) = Notch.run(["-l", "JavaScript", "-e", script])
+            let tabs = out.data(using: .utf8).flatMap { try? JSONDecoder().decode([[String]].self, from: $0) }
+            DispatchQueue.main.async {
+                guard let self, self.artKey == key else { return }   // the song changed meanwhile
+                guard let tabs else { NSLog("DeskWidgets: could not read Chrome tabs for the thumbnail: \(err.prefix(200))"); return }
+                guard let id = youtubeID(song: song, tabs: tabs) else {
+                    // The tab's title can lag behind the video for a few seconds.
+                    if tries > 1 { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if self.artKey == key { self.findThumbnail(song: song, key: key, tries: tries - 1) } } }
+                    else { NSLog("DeskWidgets: no matching YouTube tab among \(tabs.count)") }
+                    return
+                }
+                self.download(id, key: key)
+            }
+        }
+    }
+    private static let pictures = URLSession(configuration: .ephemeral)
+    private func download(_ id: String, key: String) {
+        Notch.pictures.dataTask(with: URL(string: "https://i.ytimg.com/vi/\(id)/mqdefault.jpg")!) { [weak self] d, r, e in
+            DispatchQueue.main.async {
+                guard let self, self.artKey == key else { return }
+                guard let d, (r as? HTTPURLResponse)?.statusCode == 200, d.count < 2_000_000, NSImage(data: d) != nil else { NSLog("DeskWidgets: thumbnail unavailable \(e?.localizedDescription ?? "")"); return }
+                self.artwork = d.base64EncodedString(); self.sendArt()
+                NSLog("DeskWidgets: thumbnail loaded")
+            }
+        }.resume()
     }
     private func sendArt() { js("art", artwork) }
     private func media(_ cmd: String, _ pos: Double?) {

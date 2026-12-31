@@ -17,7 +17,7 @@ cat > "$A/Contents/Info.plist" <<P
 <key>CFBundleShortVersionString</key><string>1.0</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>
-<key>NSAppleEventsUsageDescription</key><string>Reads the title of your open Chrome tab so you can log the job you are applying to.</string>
+<key>NSAppleEventsUsageDescription</key><string>Reads your open tab so you can log the job you are applying to, and finds the YouTube tab that is playing to show its thumbnail.</string>
 </dict></plist>
 P
 codesign --force -s - "$A"

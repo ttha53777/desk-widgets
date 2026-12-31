@@ -239,6 +239,9 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
 // Test hook: --parse <title> <url>
 if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--parse" { print(parseJob(title: CommandLine.arguments[2], url: CommandLine.arguments[3])); exit(0) }
 
+// Test hook: --video <song> <tab title> <url>
+if CommandLine.arguments.count == 5, CommandLine.arguments[1] == "--video" { print(youtubeID(song: CommandLine.arguments[2], tabs: [[CommandLine.arguments[3], CommandLine.arguments[4]]]) ?? "none"); exit(0) }
+
 let id = Bundle.main.bundleIdentifier ?? "", me = ProcessInfo.processInfo.processIdentifier
 if !CommandLine.arguments.contains("--snapshot"), NSRunningApplication.runningApplications(withBundleIdentifier: id).contains(where: { $0.processIdentifier != me }) { exit(0) }
 signal(SIGPIPE, SIG_IGN)   // the music helper closing early should not take the app with it

@@ -16,7 +16,7 @@ Everything resets at 4 AM because I stay up late, except contributions, which fo
 
 My Mac doesn't have a notch, so I made one. Hover over the top middle of the screen to open it. In full screen it stays hidden until you push the mouse to the top.
 
-- **home**: what's playing, a quick + for applications, and a button to keep my Mac awake
+- **home**: what's playing (with the YouTube thumbnail), a quick + for applications, and a button to keep my Mac awake
 - **apply**: reads the job from my Chrome tab so I can log it, and tells me if I already applied there
 - **focus**: a study timer that checks off study when it's done
 
@@ -31,7 +31,7 @@ You need a Mac with Xcode Command Line Tools. Sign in to the `gh` CLI so it can 
 open ~/Applications/"Desk Widgets.app"
 ```
 
-The first time you open the apply tab, your Mac asks if it can control Chrome. That is just to read the tab.
+The first time you open the apply tab, your Mac asks if it can control Chrome. That is to read the job you have open and find the YouTube tab that's playing.
 
 Want it there every time you log in? Add it to Login Items in System Settings.
 
